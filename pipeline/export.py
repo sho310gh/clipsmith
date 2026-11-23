@@ -3,7 +3,7 @@ captions.txt. With "hook variant" the video is re-rendered with a shorter, blunt
 import re
 import shutil
 
-from .project import safe_replace, short_name
+from .project import custom_tags, merged_tags, safe_replace, short_name
 from .render import render_short
 from .subtitles import build_ass, effective_style, hook_for, short_words
 from .transcribe import load as load_transcript
@@ -13,17 +13,19 @@ def _slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:32] or "short"
 
 
-def tiktok_tags(s):
-    tags = [t if t.startswith("#") else f"#{t}" for t in (s.get("hashtags") or [])]
-    tags = [t for t in tags if t.lower() not in ("#shorts", "#youtubeshorts")][:4]
+def tiktok_tags(settings, s):
+    mine = custom_tags(settings.get("custom_hashtags", ""))
+    ai = [t for t in merged_tags(settings, s) if t.lower() not in [m.lower() for m in mine]
+          and t.lower() not in ("#shorts", "#youtubeshorts")]
+    tags = mine + ai[:4]
     for extra in ("#fyp", "#minecraft"):
         if extra not in [t.lower() for t in tags]:
             tags.append(extra)
-    return tags[:6]
+    return tags[:9]
 
 
-def caption(s):
-    return f"{(s.get('tiktok_caption') or s['title']).strip()} {' '.join(tiktok_tags(s))}".strip()
+def caption(settings, s):
+    return f"{(s.get('tiktok_caption') or s['title']).strip()} {' '.join(tiktok_tags(settings, s))}".strip()
 
 
 def run(ctx):
@@ -53,8 +55,8 @@ def run(ctx):
                 render_short(ctx, p, s, f"{name}_tt.ass", tmp_out, "export", n, len(shorts))
             else:
                 shutil.copy2(render_dir / f"{name}.mp4", out)
-        (out_dir / f"{stem}.txt").write_text(caption(s) + "\n", encoding="utf-8")
-        p.set_short(s["index"], tiktok=f"{stem}.mp4", tiktok_text=caption(s))
-        lines.append(f"{stem}.mp4\n{caption(s)}\n")
+        (out_dir / f"{stem}.txt").write_text(caption(p.settings, s) + "\n", encoding="utf-8")
+        p.set_short(s["index"], tiktok=f"{stem}.mp4", tiktok_text=caption(p.settings, s))
+        lines.append(f"{stem}.mp4\n{caption(p.settings, s)}\n")
     (out_dir / "captions.txt").write_text("\n".join(lines), encoding="utf-8")
     p.set_step("export", "running", f"{len(shorts)} videos ready in 07_tiktok", 1)

@@ -54,6 +54,7 @@ DEFAULT_SETTINGS = {
     "whisper_model": "small",
     "language": "auto",
     "gemini_model": "",
+    "custom_hashtags": "",    # always added to every short's hashtags, e.g. "#wyrdcraft #smp"
     "glossary": "",           # names/terms (one per line or comma separated): Whisper hint + Gemini + caption fix
     "style": DEFAULT_STYLE,
     "layout": {"mode": "single", "split_ratio": 62,   # split: gameplay on top (62 %), facecam below
@@ -81,6 +82,7 @@ SETTING_STEP = {
     "gemini_model": "analyze",
     "style": "subtitles",
     "glossary": "subtitles",
+    "custom_hashtags": "export",
     "layout": "subtitles",
     "format": "render",
     "crop_x": "render",
@@ -147,6 +149,25 @@ def delete_preset(name):
         tmp = PRESETS_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(user, indent=2, ensure_ascii=False), encoding="utf-8")
         safe_replace(tmp, PRESETS_FILE)
+
+
+def custom_tags(text):
+    out = []
+    for t in re.split(r"[\s,;]+", text or ""):
+        t = re.sub(r"[^\w]", "", t)
+        if t and ("#" + t).lower() not in [o.lower() for o in out]:
+            out.append("#" + t)
+    return out[:15]
+
+
+def merged_tags(settings, s):
+    """Custom hashtags first, then the AI ones (no duplicates)."""
+    out = custom_tags(settings.get("custom_hashtags", ""))
+    for t in s.get("hashtags") or []:
+        t = t if t.startswith("#") else "#" + t
+        if t.lower() not in [o.lower() for o in out]:
+            out.append(t)
+    return out
 
 
 def now():

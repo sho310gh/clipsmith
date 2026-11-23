@@ -186,7 +186,8 @@ def update_settings(pid):
     with p.lock:
         old = json.loads(json.dumps(p.settings))
         merge_settings(p.settings, new)
-        changed = [k for k in setting_diffs(old, p.settings) if SETTING_STEP[k]]
+        changed_all = setting_diffs(old, p.settings)
+        changed = [k for k in changed_all if SETTING_STEP[k]]
         reset = None
         if changed:
             reset = min((SETTING_STEP[k] for k in changed), key=STEPS.index)
@@ -197,6 +198,8 @@ def update_settings(pid):
             else:
                 p.reset_from(reset)
         p.save()
+        if "custom_hashtags" in changed_all:
+            render.write_metadata(p)
         save_prefs(settings=p.settings)  # new projects start from the last-used settings
     return jsonify({"reset_from": reset, "project": p.data})
 

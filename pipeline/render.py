@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from . import edit, sfx
-from .project import FONTS_DIR, safe_replace, short_name
+from .project import FONTS_DIR, merged_tags, safe_replace, short_name
 from .subtitles import build_ass, effective_style, sample_words
 
 W, H = 1080, 1920
@@ -251,7 +251,7 @@ def write_metadata(p):
     for s in p.data["shorts"]:
         if s.get("render") != "done":
             continue
-        tags = " ".join(t if t.startswith("#") else f"#{t}" for t in (s.get("hashtags") or []))
+        tags = " ".join(merged_tags(p.settings, s))
         text = f"TITLE\n{s['title']}\n\nDESCRIPTION\n{s.get('description') or s.get('reason', '')}\n\nHASHTAGS\n{tags}\n"
         if s.get("tiktok_caption"):
             text += f"\nTIKTOK CAPTION\n{s['tiktok_caption']}\n"

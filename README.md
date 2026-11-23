@@ -33,6 +33,7 @@ intro, punch-in zooms and more. It also writes a title, description and hashtags
 | **AI upload text** | Title, description and hashtags for each Short, shown in the app and saved as a `.txt`. |
 | **Keyword emphasis** | Gemini picks the key words of each Short; they get their own color and size in the captions. |
 | **Glossary** | List player names, servers and mods. Whisper and Gemini get them as hints and near-miss caption words are corrected. |
+| **Custom hashtags** | Your own hashtags (e.g. `#wyrdcraft`) are added to every short, the upload text and the TikTok caption. |
 | **Presets** | Save subtitle style, effects, format and layout under a name (built-in: Clean, Hype, Chill) and reuse it. |
 | **Cold-open teaser** | Replays the most shocking 2-3 seconds before the Short starts, with a softer whoosh into the real beginning. |
 | **Gameplay + facecam layout** | Gameplay on top, your facecam below (drag a box around it), captions on the seam. |

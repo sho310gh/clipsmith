@@ -198,6 +198,11 @@ aside{position:sticky;top:78px;align-self:start}
         </div>
       </div>
       <div class="card">
+        <h3>Custom hashtags</h3>
+        <input type="text" data-s="custom_hashtags" placeholder="#wyrdcraft #smp" style="width:100%">
+        <div class="note">Added to the front of every short's hashtags (copy button, upload .txt and TikTok caption). Changing them does not re-render anything.</div>
+      </div>
+      <div class="card">
         <h3>Glossary</h3>
         <textarea data-s="glossary" placeholder="Player names, servers, mods - one per line or comma separated (e.g. Dream, Hypixel, Create mod)"></textarea>
         <div class="note">Helps Whisper and Gemini spell your names right and fixes near-misses in the captions. Whisper only uses it for new transcriptions; the caption fix applies to existing projects too.</div>
@@ -601,7 +606,9 @@ function renderShorts() {
       const acts = el('div', {class:'acts'},
         el('a', {href:`${base}/06_shorts/short_${n}.mp4`, download:`short_${n}.mp4`}, 'Download'),
         el('a', {href:`${base}/05_subtitles/short_${n}.srt`, download:`short_${n}.srt`}, 'Subtitles'));
-      const tags = (s.hashtags || []).map(t => t.startsWith('#') ? t : '#' + t).join(' ');
+      const mine = (P.settings.custom_hashtags || '').split(/[\s,;]+/).map(t => t.replace(/[^\w]/g, '')).filter(Boolean).map(t => '#' + t);
+      const all = [...mine]; (s.hashtags || []).map(t => t.startsWith('#') ? t : '#' + t).forEach(t => { if (!all.some(a => a.toLowerCase() === t.toLowerCase())) all.push(t); });
+      const tags = all.join(' ');
       [['Copy title', s.title], ['Copy description', s.description], ['Copy hashtags', tags]].forEach(([l, t]) => {
         if (t) { const c = el('button', {}, l); c.onclick = () => copyText(t, c); acts.append(c); }
       });
