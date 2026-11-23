@@ -14,7 +14,7 @@ PROJECTS_DIR = ROOT / "projects"
 FONTS_DIR = ROOT / "fonts"
 PREFS_FILE = ROOT / "user_prefs.json"   # API key + last-used settings (local, git-ignored)
 
-STEPS = ["ingest", "transcribe", "analyze", "cut", "subtitles", "render"]
+STEPS = ["ingest", "transcribe", "analyze", "cut", "subtitles", "render", "export"]
 STEP_DIRS = {
     "ingest": "01_source",
     "transcribe": "02_transcript",
@@ -22,6 +22,7 @@ STEP_DIRS = {
     "cut": "04_cuts",
     "subtitles": "05_subtitles",
     "render": "06_shorts",
+    "export": "07_tiktok",
 }
 
 DEFAULT_STYLE = {
@@ -39,6 +40,9 @@ DEFAULT_STYLE = {
     "shadow_color": "#000000",
     "shadow_opacity": 70,
     "y_percent": 68,
+    "emphasis": True,           # AI keywords get their own colour + size
+    "emphasis_color": "#39FF14",
+    "emphasis_scale": 118,
 }
 
 DEFAULT_SETTINGS = {
@@ -50,7 +54,10 @@ DEFAULT_SETTINGS = {
     "whisper_model": "small",
     "language": "auto",
     "gemini_model": "",
+    "glossary": "",           # names/terms (one per line or comma separated): Whisper hint + Gemini + caption fix
     "style": DEFAULT_STYLE,
+    "layout": {"mode": "single", "split_ratio": 62,   # split: gameplay on top (62 %), facecam below
+               "cam": {"x": 0.68, "y": 0.58, "w": 0.30, "h": 0.40}},  # facecam box in the source (0-1)
     "effects": {
         "intro": {"enabled": True, "style": "zoom", "duration": 0.6, "whoosh": True, "whoosh_volume": 55},
         "hook": {"enabled": True, "duration": 2.5, "size": 96, "color": "#FFD400", "y_percent": 20},
@@ -59,6 +66,8 @@ DEFAULT_SETTINGS = {
         "audio": {"normalize": True},
         "trim": {"enabled": False, "min_pause": 0.8},
         "metadata": {"enabled": True},
+        "teaser": {"enabled": False, "duration": 2.5},
+        "tiktok": {"enabled": False, "hook_variant": True},
     },
 }
 
@@ -71,6 +80,8 @@ SETTING_STEP = {
     "max_len": "analyze",
     "gemini_model": "analyze",
     "style": "subtitles",
+    "glossary": "subtitles",
+    "layout": "subtitles",
     "format": "render",
     "crop_x": "render",
     "effects.intro": "render",
@@ -79,6 +90,8 @@ SETTING_STEP = {
     "effects.audio": "render",
     "effects.hook": "subtitles",
     "effects.trim": "cut",
+    "effects.teaser": "cut",
+    "effects.tiktok": "export",
     "effects.metadata": None,
 }
 
@@ -93,6 +106,47 @@ def setting_diffs(old, new):
         if a != b:
             out.append(k)
     return out
+
+
+PRESETS_FILE = ROOT / "presets.json"   # user presets (local, git-ignored)
+PRESET_KEYS = ("style", "effects", "format", "crop_x", "layout")
+
+BUILTIN_PRESETS = {
+    "Clean": {"style": {"size": 72, "highlight_words": False, "emphasis": False, "outline": 5},
+              "effects": {"zoom": {"enabled": False}, "intro": {"style": "fade"}}},
+    "Hype": {"style": {"size": 86, "highlight_words": True, "emphasis": True, "words_per_line": 2},
+             "effects": {"zoom": {"enabled": True, "strength": 14, "max_per_short": 4},
+                         "intro": {"style": "flash"}, "hook": {"enabled": True}}},
+    "Chill": {"style": {"size": 70, "highlight": "#7CFFCB", "emphasis": True, "words_per_line": 4},
+              "effects": {"zoom": {"strength": 6, "max_per_short": 2}, "loop": {"enabled": True}}},
+}
+
+
+def load_presets():
+    try:
+        user = json.loads(PRESETS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        user = {}
+    return {"builtin": BUILTIN_PRESETS, "user": user if isinstance(user, dict) else {}}
+
+
+def save_preset(name, settings):
+    name = (name or "").strip()[:40]
+    if not name or name in BUILTIN_PRESETS:
+        raise ValueError("Pick another preset name")
+    user = load_presets()["user"]
+    user[name] = {k: deepcopy(settings[k]) for k in PRESET_KEYS if k in settings}
+    tmp = PRESETS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(user, indent=2, ensure_ascii=False), encoding="utf-8")
+    safe_replace(tmp, PRESETS_FILE)
+
+
+def delete_preset(name):
+    user = load_presets()["user"]
+    if user.pop(name, None) is not None:
+        tmp = PRESETS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(user, indent=2, ensure_ascii=False), encoding="utf-8")
+        safe_replace(tmp, PRESETS_FILE)
 
 
 def now():
@@ -162,6 +216,8 @@ class Project:
         base = deepcopy(DEFAULT_SETTINGS)  # older projects get defaults for newer settings
         merge_settings(base, p.data.get("settings", {}))
         p.data["settings"] = base
+        for st in STEPS:  # projects made before a step existed
+            p.data["steps"].setdefault(st, {"status": "pending", "message": "", "progress": 0})
         return p
 
     def recover(self):
@@ -241,7 +297,7 @@ class Project:
             else:
                 reset = {"cut": ("cut", "subtitles", "render"),
                          "subtitles": ("subtitles", "render"),
-                         "render": ("render",)}[step]
+                         "render": ("render",), "export": ()}[step]
                 for sh in self.data["shorts"]:
                     for k in reset:
                         sh[k] = "pending"

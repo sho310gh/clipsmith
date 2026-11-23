@@ -1,7 +1,7 @@
 """Runs the pipeline steps in order, skipping finished ones (this is what makes resume work)."""
 import traceback
 
-from . import analyze, render, subtitles, transcribe
+from . import analyze, export, render, subtitles, transcribe
 from .media import Cancelled, probe
 from .project import STEPS
 
@@ -24,6 +24,7 @@ STEP_FUNCS = {
     "cut": render.run_cut,
     "subtitles": subtitles.run,
     "render": render.run_render,
+    "export": export.run,
 }
 
 

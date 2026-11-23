@@ -11,7 +11,9 @@ from flask import Flask, Response, abort, jsonify, request, send_from_directory
 from pipeline import analyze, render
 from pipeline.media import Context, probe
 from pipeline.project import (DEFAULT_SETTINGS, FONTS_DIR, PROJECTS_DIR, SETTING_STEP, STEPS, STEP_DIRS,
-                              Project, list_projects, load_prefs, merge_settings, save_prefs, setting_diffs)
+                              Project, delete_preset, list_projects, load_presets, load_prefs, merge_settings,
+                              save_preset, save_prefs, setting_diffs)
+from pipeline.subtitles import effective_style
 from pipeline.runner import run_pipeline
 
 ROOT = Path(__file__).resolve().parent
@@ -226,16 +228,46 @@ def preview(pid):
     body = request.json or {}
     merged = json.loads(json.dumps(DEFAULT_SETTINGS))
     merge_settings(merged, {"style": body.get("style", {}), "format": body.get("format"), "crop_x": body.get("crop_x", 50)})
-    merge_settings(merged, {"effects": {"hook": body.get("hook") or {}}})
+    merge_settings(merged, {"effects": {"hook": body.get("hook") or {}}, "layout": body.get("layout") or {}})
     fmt = body.get("format") if body.get("format") in ("fit", "fill") else p.settings["format"]
     hk = merged["effects"]["hook"]
     hook = {"text": "WAIT FOR IT", "duration": 5, "size": hk["size"], "color": hk["color"],
             "y": hk["y_percent"]} if hk["enabled"] else None
     try:
-        png = render.preview_png(p, merged["style"], fmt, merged["crop_x"], hook)
+        png = render.preview_png(p, effective_style(merged), fmt, merged["crop_x"], hook, merged["layout"])
     except Exception as e:
         return err(str(e), 500)
     return Response(png, mimetype="image/png")
+
+
+@app.get("/api/projects/<pid>/frame")
+def frame(pid):
+    p = get_project(pid)
+    try:
+        return Response(render.frame_png(p), mimetype="image/png")
+    except Exception as e:
+        return err(str(e), 500)
+
+
+@app.get("/api/presets")
+def presets_list():
+    return jsonify(load_presets())
+
+
+@app.post("/api/presets")
+def presets_save():
+    body = request.json or {}
+    try:
+        save_preset(body.get("name"), body.get("settings") or {})
+    except ValueError as e:
+        return err(str(e), 400)
+    return jsonify(load_presets())
+
+
+@app.delete("/api/presets/<name>")
+def presets_delete(name):
+    delete_preset(name)
+    return jsonify(load_presets())
 
 
 if __name__ == "__main__":

@@ -1,5 +1,8 @@
 """Step 5: build styled ASS subtitles (and a plain SRT) for each short from the transcript words."""
+import re
+
 from .edit import remap
+from .glossary import fix_words
 from .project import short_name
 from .transcribe import load as load_transcript
 
@@ -54,7 +57,11 @@ def _esc(text, upper):
     return text.upper() if upper else text
 
 
-def build_ass(words, style, hook=None):
+def _kw_key(word):
+    return re.sub(r"[^\w']+", "", word.lower())
+
+
+def build_ass(words, style, hook=None, keywords=None):
     primary = ass_color(style["primary"])
     hl = ass_color(style["highlight"])
     back = ass_color(style["shadow_color"], int(round(255 * (1 - style["shadow_opacity"] / 100))))
@@ -72,6 +79,19 @@ Style: Default,{style['font']},{int(style['size'])},{primary},{primary},{ass_col
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+    kws = {_kw_key(k) for k in (keywords or [])} if style.get("emphasis") else set()
+    emph = ass_color(style.get("emphasis_color", "#39FF14"))
+    escale = int(style.get("emphasis_scale", 118))
+
+    def mark(w, active):
+        t = _esc(w["w"], style["uppercase"])
+        is_kw = _kw_key(w["w"]) in kws
+        if is_kw:
+            return f"{{\\1c{emph}\\fscx{escale}\\fscy{escale}}}{t}{{\\1c{primary}\\fscx100\\fscy100}}"
+        if active:
+            return f"{{\\1c{hl}\\fscx108\\fscy108}}{t}{{\\1c{primary}\\fscx100\\fscy100}}"
+        return t
+
     y = int(H * style["y_percent"] / 100)
     pos = f"{{\\an5\\pos({W // 2},{y})}}"
     up = style["uppercase"]
@@ -83,7 +103,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if nxt is not None:
             line_end = min(line_end, nxt)
         if not style["highlight_words"]:
-            text = " ".join(_esc(w["w"], up) for w in line)
+            text = " ".join(mark(w, False) for w in line)
             events.append(f"Dialogue: 0,{_t(line[0]['start'])},{_t(line_end)},Default,,0,0,0,,{pos}{text}")
             continue
         for wi, active in enumerate(line):
@@ -91,10 +111,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             end = line[wi + 1]["start"] if wi + 1 < len(line) else line_end
             if end <= start:
                 continue
-            parts = []
-            for j, w in enumerate(line):
-                t = _esc(w["w"], up)
-                parts.append(f"{{\\1c{hl}\\fscx108\\fscy108}}{t}{{\\1c{primary}\\fscx100\\fscy100}}" if j == wi else t)
+            parts = [mark(w, j == wi) for j, w in enumerate(line)]
             events.append(f"Dialogue: 0,{_t(start)},{_t(end)},Default,,0,0,0,,{pos}{' '.join(parts)}")
     if hook and hook.get("text"):  # bold title card that pops in at the start
         hy = int(H * hook["y"] / 100)
@@ -114,8 +131,41 @@ def build_srt(words, style):
 
 def sample_words():
     """Fake words for the style preview; the preview frame is rendered at t=0.8s (2nd word active)."""
-    text = "THIS IS HOW YOUR SUBTITLES WILL LOOK".split()
+    text = "THIS IS INSANE LOOK AT YOUR SUBTITLES".split()
     return [{"w": w, "start": i * 0.5, "end": i * 0.5 + 0.5} for i, w in enumerate(text)]
+
+
+def effective_style(settings):
+    """Style actually used: in split layout the captions sit on the seam between gameplay and facecam."""
+    st = dict(settings["style"])
+    lay = settings.get("layout") or {}
+    if lay.get("mode") == "split":
+        st["y_percent"] = float(lay.get("split_ratio", 62))
+    return st
+
+
+def short_words(p, tr, s):
+    """Final caption words of a short on the output timeline (glossary fix, silence trim, cold-open teaser)."""
+    plan = s.get("plan") or {}
+    segs = plan.get("segments") or []
+    words = words_in_range(tr, s["start"], s["end"])
+    if len(segs) > 1:  # silences were trimmed: move the words onto the shortened timeline
+        moved = [{"w": w["w"], "start": remap(w["start"], segs), "end": remap(w["end"], segs)} for w in words]
+        words = [w for w in moved if w["end"] - w["start"] > 0.01]
+    tz = plan.get("teaser")
+    if tz:
+        lead = words_in_range(tr, s["start"] + tz["a"], s["start"] + tz["b"])
+        shift = tz["dur"]
+        words = lead + [{**w, "start": w["start"] + shift, "end": w["end"] + shift} for w in words]
+    return fix_words(words, p.settings.get("glossary", ""))
+
+
+def hook_for(p, s, text=None, duration=None):
+    hk = p.settings["effects"]["hook"]
+    if not hk["enabled"]:
+        return None
+    return {"text": text or s.get("hook") or " ".join(s["title"].split()[:5]),
+            "duration": duration or hk["duration"], "size": hk["size"], "color": hk["color"], "y": hk["y_percent"]}
 
 
 def run(ctx):
@@ -123,20 +173,12 @@ def run(ctx):
     tr = load_transcript(p)
     out_dir = p.step_dir("subtitles")
     shorts = p.data["shorts"]
+    style = effective_style(p.settings)
     for n, s in enumerate(shorts):
         ctx.check()
         name = short_name(s["index"])
-        words = words_in_range(tr, s["start"], s["end"])
-        segs = (s.get("plan") or {}).get("segments") or []
-        if len(segs) > 1:  # silences were trimmed: move the words onto the shortened timeline
-            moved = [{"w": w["w"], "start": remap(w["start"], segs), "end": remap(w["end"], segs)} for w in words]
-            words = [w for w in moved if w["end"] - w["start"] > 0.01]
-        hk = p.settings["effects"]["hook"]
-        hook = None
-        if hk["enabled"]:
-            hook = {"text": s.get("hook") or " ".join(s["title"].split()[:5]), "duration": hk["duration"],
-                    "size": hk["size"], "color": hk["color"], "y": hk["y_percent"]}
-        (out_dir / f"{name}.ass").write_text(build_ass(words, p.settings["style"], hook), encoding="utf-8")
-        (out_dir / f"{name}.srt").write_text(build_srt(words, p.settings["style"]), encoding="utf-8")
+        words = short_words(p, tr, s)
+        (out_dir / f"{name}.ass").write_text(build_ass(words, style, hook_for(p, s), s.get("keywords")), encoding="utf-8")
+        (out_dir / f"{name}.srt").write_text(build_srt(words, style), encoding="utf-8")
         p.set_short(s["index"], subtitles="done")
         p.set_step("subtitles", "running", f"Subtitles {n + 1}/{len(shorts)}", (n + 1) / len(shorts))

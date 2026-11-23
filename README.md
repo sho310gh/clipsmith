@@ -31,6 +31,12 @@ intro, punch-in zooms and more. It also writes a title, description and hashtags
 | **Trim silences** | Cuts pauses with no speech *and* no game sound. |
 | **Normalize loudness** | Evens out voice vs game volume. |
 | **AI upload text** | Title, description and hashtags for each Short, shown in the app and saved as a `.txt`. |
+| **Keyword emphasis** | Gemini picks the key words of each Short; they get their own color and size in the captions. |
+| **Glossary** | List player names, servers and mods. Whisper and Gemini get them as hints and near-miss caption words are corrected. |
+| **Presets** | Save subtitle style, effects, format and layout under a name (built-in: Clean, Hype, Chill) and reuse it. |
+| **Cold-open teaser** | Replays the most shocking 2-3 seconds before the Short starts, with a softer whoosh into the real beginning. |
+| **Gameplay + facecam layout** | Gameplay on top, your facecam below (drag a box around it), captions on the seam. |
+| **Export for TikTok** | Ready-to-upload `07_tiktok/` folder: numbered videos, TikTok captions, optional faster hook text. |
 | **Resumable projects** | Every step is saved; reopen a project (or its `project.json`) and continue where it stopped. |
 | **Remembers your setup** | Your API key and last-used settings are saved for the next session. |
 
@@ -135,6 +141,7 @@ project.json        settings and progress (open this to resume)
 04_cuts/            the raw cut of each moment
 05_subtitles/       .ass (styled) and .srt subtitle files
 06_shorts/          the finished Shorts (.mp4) and their upload text (.txt)
+07_tiktok/          (optional) videos + captions ready to upload to TikTok
 ```
 
 The finished Shorts are 1080x1920, H.264 video and AAC audio.
@@ -144,6 +151,7 @@ The finished Shorts are 1080x1920, H.264 video and AAC audio.
 - **What counts as viral:** edit `VIRAL_PROMPT` in `pipeline/analyze.py`. It is written for Minecraft but works for other gameplay.
 - **Sounds:** the whoosh and thud are generated on first use as `sfx/whoosh.wav` and `sfx/pop.wav`. Replace them with your own files.
 - **Fonts:** drop `.ttf` or `.otf` files into `fonts/` and restart. They appear in the font box.
+- **Presets:** your own presets are saved in `presets.json` (excluded from Git).
 - **Defaults:** your last-used settings are stored in `user_prefs.json` and become the defaults for new projects.
 
 ## Troubleshooting
@@ -157,6 +165,10 @@ The finished Shorts are 1080x1920, H.264 video and AAC audio.
 | Gemini says the key is invalid | Re-copy the key from AI Studio, then click **Forget key** and paste it again. |
 | "Cache entry deserialization failed" during install | A harmless pip warning. `pip cache purge` clears it. |
 | Trimmed Short is shorter than the minimum | Silence trimming removes time. Turn it off or lower the minimum length. |
+
+## Posting to TikTok
+
+ClipSmith does not post for you: TikTok's API only allows private posts until an app passes an audit, so each user would need their own approved developer app. Instead, enable **Export for TikTok** (Effects step), then upload the files from `07_tiktok/` with TikTok Studio (desktop, scheduling up to 10 days ahead) or a scheduler such as Metricool, and paste the caption from the matching `.txt`.
 
 ## Limitations
 

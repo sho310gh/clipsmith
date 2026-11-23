@@ -5,3 +5,4 @@ STATUS.md
 __pycache__/
 *.pyc
 .venv/
+presets.json

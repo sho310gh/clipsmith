@@ -1,6 +1,7 @@
 """Step 3: Gemini picks the most viral segments; results are validated and snapped to word boundaries."""
 import bisect
 import json
+from .glossary import gemini_block
 import time
 
 from .transcribe import load as load_transcript
@@ -9,7 +10,7 @@ MAX_CHARS = 350_000  # transcript chars per Gemini call; longer videos are split
 
 # ---------------------------------------------------------------------------
 # HARDCODED PROMPT - edit here to change what "viral" means.
-# Tokens replaced at runtime: <<COUNT>> <<MIN>> <<MAX>> <<TRANSCRIPT>>
+# Tokens replaced at runtime: <<COUNT>> <<MIN>> <<MAX>> <<GLOSSARY>> <<TRANSCRIPT>>
 # ---------------------------------------------------------------------------
 VIRAL_PROMPT = """You are an expert short-form video editor who turns long Minecraft videos (survival, SMP/multiplayer, challenges, hardcore, speedruns, builds, redstone, PvP) into viral YouTube Shorts.
 
@@ -38,11 +39,14 @@ Rules:
 - "hook": 3 to 6 words of bold on-screen text shown in the first 2 seconds that creates curiosity or states the payoff (e.g. "HE SURVIVED THIS?!"). No hashtags, no emojis.
 - "peaks": up to 3 timestamps in seconds (inside start and end, at least 3 seconds apart, not in the first 2 seconds) of the funniest or most intense moments, where a quick zoom would land.
 - "description": one or two sentences for the YouTube description. "hashtags": 5 to 8 relevant hashtags starting with # (always include #minecraft and #shorts).
+- "keywords": up to 8 single words that are spoken in the Short and carry the meaning (names, numbers, items, mobs, the punchline word); they get highlighted in the captions.
+- "tiktok_caption": one punchy line (max 120 characters, no hashtags) for TikTok. "tiktok_hook": 2 to 4 words of on-screen text, even faster and blunter than "hook".
+- "teaser": the single most shocking 2 to 3 second moment of the Short as {"start": s, "end": e} (seconds, inside the Short, at least 8 seconds after its start). It is replayed as a cold open before the Short begins.
 
 Return ONLY a JSON array, no prose, in this format:
-[{"start": 123.4, "end": 171.0, "title": "...", "score": 92, "reason": "one sentence why it works", "hook": "...", "peaks": [140.2, 155.8], "description": "...", "hashtags": ["#minecraft", "#shorts"]}]
+[{"start": 123.4, "end": 171.0, "title": "...", "score": 92, "reason": "one sentence why it works", "hook": "...", "peaks": [140.2, 155.8], "description": "...", "hashtags": ["#minecraft", "#shorts"], "keywords": ["creeper", "diamond"], "tiktok_caption": "...", "tiktok_hook": "...", "teaser": {"start": 160.0, "end": 162.6}}]
 
-TRANSCRIPT:
+<<GLOSSARY>>TRANSCRIPT:
 <<TRANSCRIPT>>
 """
 
@@ -181,9 +185,25 @@ def snap_and_select(cands, words, count, min_len, max_len, total):
             except (TypeError, ValueError):
                 pass
         tags = [str(t).strip() for t in (c.get("hashtags") or []) if str(t).strip()] if isinstance(c.get("hashtags"), list) else []
+        kws = []
+        for k in (c.get("keywords") or []) if isinstance(c.get("keywords"), list) else []:
+            k = str(k).strip().lower()
+            if k and k not in kws:
+                kws.append(k[:30])
+        teaser = None
+        tz = c.get("teaser")
+        if isinstance(tz, dict):
+            try:
+                a, b = float(tz["start"]), float(tz["end"])
+                if a >= s + 8 and b <= e - 0.5 and 1.2 <= b - a <= 5:
+                    teaser = {"start": round(a, 2), "end": round(b, 2)}
+            except (KeyError, TypeError, ValueError):
+                pass
         ok.append({"start": round(s, 2), "end": round(e, 2), "title": str(c.get("title", "Untitled"))[:80],
                    "score": score, "reason": str(c.get("reason", ""))[:300], "hook": str(c.get("hook", ""))[:60],
-                   "peaks": peaks[:3], "description": str(c.get("description", ""))[:500], "hashtags": tags[:10]})
+                   "peaks": peaks[:3], "description": str(c.get("description", ""))[:500], "hashtags": tags[:10],
+                   "keywords": kws[:8], "teaser": teaser,
+                   "tiktok_caption": str(c.get("tiktok_caption", ""))[:150], "tiktok_hook": str(c.get("tiktok_hook", ""))[:40]})
     ok.sort(key=lambda x: -x["score"])
     chosen = []
     for c in ok:  # greedy: best score first, skip overlaps
@@ -215,7 +235,8 @@ def run(ctx):
     for i, chunk in enumerate(chunks):
         p.set_step("analyze", "running", f"Asking Gemini ({i + 1}/{len(chunks)})", i / len(chunks))
         prompt = (VIRAL_PROMPT.replace("<<COUNT>>", str(per)).replace("<<MIN>>", str(st["min_len"]))
-                  .replace("<<MAX>>", str(st["max_len"])).replace("<<TRANSCRIPT>>", "\n".join(chunk)))
+                  .replace("<<MAX>>", str(st["max_len"])).replace("<<GLOSSARY>>", gemini_block(st.get("glossary", "")))
+                  .replace("<<TRANSCRIPT>>", "\n".join(chunk)))
         cands += _ask(ctx, prompt, st["gemini_model"], out_dir / f"gemini_raw_{i + 1}.json")
 
     words = [w for s in tr["segments"] for w in s["words"]]

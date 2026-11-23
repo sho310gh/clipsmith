@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import edit, sfx
 from .project import FONTS_DIR, safe_replace, short_name
-from .subtitles import build_ass, sample_words
+from .subtitles import build_ass, effective_style, sample_words
 
 W, H = 1080, 1920
 CODEC_V = ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
@@ -20,8 +20,21 @@ def ass_filter(ass_name):
     return f
 
 
-def build_filter(fmt, crop_x, post):
+def build_filter(fmt, crop_x, post, layout=None):
     """Return a filter_complex video part ending in [v]. `post` is the chain applied after layout."""
+    if layout and layout.get("mode") == "split":
+        r = max(0.35, min(0.8, float(layout.get("split_ratio", 62)) / 100))
+        ht = int(round(H * r / 2)) * 2
+        hc = H - ht
+        cam = layout.get("cam") or {}
+        cx = max(0, min(100, float(crop_x))) / 100
+        x, y = max(0.0, min(0.95, float(cam.get("x", 0.68)))), max(0.0, min(0.95, float(cam.get("y", 0.58))))
+        w, h = max(0.05, min(1 - x, float(cam.get("w", 0.3)))), max(0.05, min(1 - y, float(cam.get("h", 0.4))))
+        return (f"[0:v]split=2[g][c];"
+                f"[g]scale={W}:{ht}:force_original_aspect_ratio=increase,crop={W}:{ht}:(iw-{W})*{cx}:(ih-{ht})/2[gp];"
+                f"[c]crop=trunc(iw*{w:.4f}/2)*2:trunc(ih*{h:.4f}/2)*2:trunc(iw*{x:.4f}/2)*2:trunc(ih*{y:.4f}/2)*2,"
+                f"scale={W}:{hc}:force_original_aspect_ratio=increase,crop={W}:{hc}[cp];"
+                f"[gp][cp]vstack=inputs=2,setsar=1[v0];[v0]{post}[v]")
     if fmt == "fill":
         cx = max(0, min(100, float(crop_x))) / 100
         return (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,"
@@ -34,6 +47,26 @@ def build_filter(fmt, crop_x, post):
 
 
 # ---------------------------------------------------------------- cut
+def pick_teaser(s, cfg):
+    """Teaser window relative to the short start: Gemini's pick, else the first AI peak. None if neither fits."""
+    dur = float(s["end"]) - float(s["start"])
+    want = max(1.5, min(4.5, float(cfg.get("duration", 2.5))))
+    tz = s.get("teaser")
+    if tz:
+        a = float(tz["start"]) - float(s["start"])
+        mid = a + (float(tz["end"]) - float(tz["start"])) / 2
+    else:
+        peaks = [float(x) - float(s["start"]) for x in s.get("peaks") or [] if float(x) - float(s["start"]) >= 8]
+        if not peaks:
+            return None
+        mid = peaks[0]
+    a = max(0.0, mid - want * 0.4)
+    b = min(dur - 0.3, a + want)
+    if b - a < 1.2 or a < 5:
+        return None
+    return {"a": round(a, 3), "b": round(b, 3), "dur": round(b - a, 3)}
+
+
 def run_cut(ctx):
     p = ctx.project
     fx = p.settings["effects"]
@@ -63,6 +96,11 @@ def run_cut(ctx):
         except Exception:
             zooms = []
         plan = {"segments": segs, "out_dur": out_dur, "zooms": zooms}
+        tz = pick_teaser(s, fx["teaser"]) if fx["teaser"]["enabled"] and not out.is_file() else None
+        if tz:  # cold open: a replay of the best moment goes in front, everything else moves back
+            plan["teaser"] = tz
+            plan["zooms"] = [[round(t + tz["dur"], 2), sc] for t, sc in zooms]
+            plan["out_dur"] = out_dur = round(out_dur + tz["dur"], 3)
         p.set_short(s["index"], plan=plan)
         if out.is_file():
             p.set_short(s["index"], cut="done")
@@ -70,9 +108,11 @@ def run_cut(ctx):
 
         tmp = out_dir / f"{name}.part.mp4"
         pre = ["-ss", f"{s['start']:.3f}", "-t", f"{dur:.3f}", "-i", src]
-        if len(segs) == 1 and segs[0][0] == 0 and abs(segs[0][1] - dur) < 0.01:
+        all_segs = ([(tz["a"], tz["b"])] if tz else []) + [tuple(x) for x in segs]
+        if len(all_segs) == 1 and all_segs[0][0] == 0 and abs(all_segs[0][1] - dur) < 0.01:
             args = pre + CODEC_V + ["-crf", "16"]
-        else:  # concatenate the kept parts
+        else:  # concatenate the kept parts (teaser first)
+            segs = all_segs
             parts, labels = [], ""
             for i, (a, b) in enumerate(segs):
                 parts.append(f"[0:v]trim=start={a}:end={b},setpts=PTS-STARTPTS[v{i}]")
@@ -106,6 +146,9 @@ def build_render(settings, plan, ass_name, has_audio):
         zooms = sorted(z[0] for z in best)
         for tk in zooms:
             terms.append(f"{k}*clip((t-{tk})/0.12,0,1)*clip(1-(t-{tk}-0.12)/0.9,0,1)")
+    tz = plan.get("teaser")
+    if tz:  # little punch where the teaser hands over to the real start
+        terms.append(f"0.07*clip((t-{tz['dur']})/0.1,0,1)*clip(1-(t-{tz['dur']}-0.1)/0.5,0,1)")
     post = []
     if terms:
         f = "(" + "+".join(terms) + ")"
@@ -120,7 +163,7 @@ def build_render(settings, plan, ass_name, has_audio):
     if loop["enabled"]:
         L = min(float(loop["fade"]), D / 3)
         post.append(f"fade=t=out:st={max(0, D - L):.3f}:d={L:.3f}")
-    graph = build_filter(settings["format"], settings["crop_x"], ",".join(post))
+    graph = build_filter(settings["format"], settings["crop_x"], ",".join(post), settings.get("layout"))
 
     # audio: loudness, whoosh at the start, pops on zoom punches, loop fade
     inputs = []
@@ -133,6 +176,12 @@ def build_render(settings, plan, ass_name, has_audio):
             inputs.append(sfx.get("whoosh"))
             parts.append(f"[{idx}:a]{norm},volume={float(intro['whoosh_volume']) / 100:.2f}[w]")
             mix.append("[w]")
+            idx += 1
+        if tz and intro["whoosh"]:  # softer whoosh into the real start
+            inputs.append(sfx.get("whoosh"))
+            ms0 = max(0, int((tz["dur"] - 0.25) * 1000))
+            parts.append(f"[{idx}:a]{norm},volume={float(intro['whoosh_volume']) / 100 * 0.6:.2f},adelay={ms0}|{ms0}[w2]")
+            mix.append("[w2]")
             idx += 1
         if zooms and zoom["sfx"]:
             inputs.append(sfx.get("pop"))
@@ -157,10 +206,29 @@ def build_render(settings, plan, ass_name, has_audio):
     return inputs, graph
 
 
+def render_short(ctx, p, s, ass_name, out, step, n, total):
+    """Render one finished short (layout + effects + burned subtitles) to `out`."""
+    cut_dir, sub_dir = p.step_dir("cut"), p.step_dir("subtitles")
+    name = short_name(s["index"])
+    has_audio = p.data["source"].get("has_audio", True)
+    tmp = out.with_name(f"{name}.part.mp4")
+    dur = s["end"] - s["start"]
+    plan = s.get("plan") or {"segments": [[0, dur]], "out_dur": dur, "zooms": []}
+    inputs, graph = build_render(p.settings, plan, ass_name, has_audio)
+    args = ["-i", str((cut_dir / f"{name}.mp4").resolve())]
+    for f in inputs:
+        args += ["-i", str(Path(f).resolve())]
+    args += ["-filter_complex", graph, "-map", "[v]"] + (["-map", "[a]"] if has_audio else []) + \
+        CODEC_V + ["-crf", "18", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp.resolve())]
+    label = "Rendering" if step == "render" else "TikTok variant"
+    ctx.ffmpeg(args, duration=plan["out_dur"], cwd=str(sub_dir),
+               on_progress=lambda f: p.set_step(step, "running", f"{label} {n + 1}/{total}", (n + f) / total))
+    safe_replace(tmp, out)
+
+
 def run_render(ctx):
     p = ctx.project
-    cut_dir, sub_dir, out_dir = p.step_dir("cut"), p.step_dir("subtitles"), p.step_dir("render")
-    has_audio = p.data["source"].get("has_audio", True)
+    out_dir = p.step_dir("render")
     shorts = p.data["shorts"]
     total = len(shorts)
     for n, s in enumerate(shorts):
@@ -169,18 +237,7 @@ def run_render(ctx):
         if out.is_file():
             p.set_short(s["index"], render="done")
             continue
-        tmp = out_dir / f"{name}.part.mp4"
-        dur = s["end"] - s["start"]
-        plan = s.get("plan") or {"segments": [[0, dur]], "out_dur": dur, "zooms": []}
-        inputs, graph = build_render(p.settings, plan, f"{name}.ass", has_audio)
-        args = ["-i", str((cut_dir / f"{name}.mp4").resolve())]
-        for f in inputs:
-            args += ["-i", str(Path(f).resolve())]
-        args += ["-filter_complex", graph, "-map", "[v]"] + (["-map", "[a]"] if has_audio else []) + \
-            CODEC_V + ["-crf", "18", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp.resolve())]
-        ctx.ffmpeg(args, duration=plan["out_dur"], cwd=str(sub_dir),
-                   on_progress=lambda f, i=n: p.set_step("render", "running", f"Rendering {i + 1}/{total}", (i + f) / total))
-        safe_replace(tmp, out)
+        render_short(ctx, p, s, f"{name}.ass", out, "render", n, total)
         p.set_short(s["index"], render="done")
         p.set_step("render", "running", f"Rendering {n + 1}/{total}", (n + 1) / total)
     write_metadata(p)
@@ -196,21 +253,35 @@ def write_metadata(p):
             continue
         tags = " ".join(t if t.startswith("#") else f"#{t}" for t in (s.get("hashtags") or []))
         text = f"TITLE\n{s['title']}\n\nDESCRIPTION\n{s.get('description') or s.get('reason', '')}\n\nHASHTAGS\n{tags}\n"
+        if s.get("tiktok_caption"):
+            text += f"\nTIKTOK CAPTION\n{s['tiktok_caption']}\n"
         (out_dir / f"{short_name(s['index'])}.txt").write_text(text, encoding="utf-8")
 
 
 # ---------------------------------------------------------------- preview
-def preview_png(project, style, fmt, crop_x, hook=None):
+def preview_png(project, style, fmt, crop_x, hook=None, layout=None):
     """One 540x960 frame with sample subtitles (and hook text) through the same layout and libass as the real render."""
     src = project.source_path()
     t = project.data["source"]["duration"] * 0.3
     with tempfile.TemporaryDirectory() as tmp:
         tmpd = Path(tmp)
-        (tmpd / "sample.ass").write_text(build_ass(sample_words(), style, hook), encoding="utf-8")
-        graph = build_filter(fmt, crop_x, f"setpts=PTS+0.8/TB,{ass_filter('sample.ass')},scale=540:960")
+        (tmpd / "sample.ass").write_text(build_ass(sample_words(), style, hook, ["insane"]), encoding="utf-8")
+        graph = build_filter(fmt, crop_x, f"setpts=PTS+0.8/TB,{ass_filter('sample.ass')},scale=540:960", layout)
         r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(src),
                             "-filter_complex", graph, "-map", "[v]", "-frames:v", "1", "-y", "preview.png"],
                            cwd=tmp, capture_output=True, text=True)
         if r.returncode != 0 or not (tmpd / "preview.png").is_file():
             raise RuntimeError("Preview failed: " + r.stderr[-800:])
         return (tmpd / "preview.png").read_bytes()
+
+
+def frame_png(project, width=960):
+    """A wide still of the source (used to draw the facecam box in the UI)."""
+    src = project.source_path()
+    t = project.data["source"]["duration"] * 0.3
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(src),
+                        "-vf", f"scale={width}:-2", "-frames:v", "1", "-f", "image2", "-c:v", "png", "-"],
+                       capture_output=True)
+    if r.returncode != 0 or not r.stdout:
+        raise RuntimeError("Frame failed: " + r.stderr.decode(errors="ignore")[-500:])
+    return r.stdout

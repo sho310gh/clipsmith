@@ -34,6 +34,9 @@ def _transcribe(ctx, WhisperModel, device, compute, audio, segments, partial, du
 
     lang = None if st["language"] in ("", "auto") else st["language"]
     kwargs = dict(word_timestamps=True, language=lang, vad_filter=True)
+    from .glossary import whisper_prompt
+    if whisper_prompt(st.get("glossary", "")):
+        kwargs["initial_prompt"] = whisper_prompt(st["glossary"])
     if segments:  # resume after interruption or after a device switch
         kwargs["clip_timestamps"] = [segments[-1]["end"]]
     gen, info = model.transcribe(str(audio), **kwargs)
