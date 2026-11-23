@@ -57,7 +57,7 @@ button.ghost{background:none}
 .ctl .val{font-size:12px;color:var(--muted);text-align:right}
 .ctl .lbl{font-size:13px}
 .camwrap{position:relative;max-width:520px;margin-top:10px;cursor:crosshair;user-select:none;touch-action:none;border-radius:8px;overflow:hidden;border:1px solid var(--line)}
-.camwrap img{display:block;width:100%}
+.camwrap img{display:block;width:100%;pointer-events:none;-webkit-user-drag:none;user-select:none}
 .cambox{position:absolute;border:2px solid var(--ember);background:#ff8a3d33;pointer-events:none}
 textarea[data-s]{width:100%;min-height:64px;background:var(--panel2);color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit}
 .presets{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -193,7 +193,7 @@ aside{position:sticky;top:78px;align-self:start}
         <div id="splitBox" class="hidden">
           <div class="ctl" style="margin-top:12px;max-width:520px"><span class="lbl">Gameplay height (%)</span><input type="range" data-s="layout.split_ratio" min="45" max="75" step="1"><span class="val" data-val="layout.split_ratio"></span></div>
           <div class="note">Drag a box around your facecam on the frame below. The crop position above also moves the gameplay.</div>
-          <div class="camwrap" id="camwrap"><img id="camimg" alt="Source frame"><div class="cambox" id="cambox"></div></div>
+          <div class="camwrap" id="camwrap"><img id="camimg" alt="Source frame" draggable="false"><div class="cambox" id="cambox"></div></div>
           <input type="hidden" data-s="layout.cam.x"><input type="hidden" data-s="layout.cam.y"><input type="hidden" data-s="layout.cam.w"><input type="hidden" data-s="layout.cam.h">
         </div>
       </div>
@@ -423,7 +423,8 @@ function initCamDrag() {
     const [px, py] = pt(e), x = Math.min(a[0], px), y = Math.min(a[1], py), w = Math.abs(px - a[0]), h = Math.abs(py - a[1]);
     [x, y, w, h].forEach((v, i) => camInputs()[i].value = v.toFixed(4)); drawCam();
   };
-  wrap.addEventListener('pointerdown', e => { if (P && P.running) return; a = pt(e); wrap.setPointerCapture(e.pointerId); set(e); });
+  wrap.addEventListener('dragstart', e => e.preventDefault());
+  wrap.addEventListener('pointerdown', e => { if (P && P.running) return; e.preventDefault(); a = pt(e); wrap.setPointerCapture(e.pointerId); set(e); });
   wrap.addEventListener('pointermove', e => { if (a) set(e); });
   const end = e => { if (!a) return; if (e.type === 'pointerup') set(e); a = null; camInputs()[0].dispatchEvent(new Event('input', {bubbles: true})); };
   ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t => wrap.addEventListener(t, end));
