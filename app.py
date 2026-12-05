@@ -8,12 +8,15 @@ from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
-from pipeline import analyze, render
+import urllib.error
+import urllib.request
+
+from pipeline import analyze, metadata, render
 from pipeline.media import Context, probe
-from pipeline.project import (DEFAULT_SETTINGS, FONTS_DIR, PROJECTS_DIR, SETTING_STEP, STEPS, STEP_DIRS,
-                              Project, delete_preset, list_projects, load_presets, load_prefs, merge_settings,
-                              save_preset, save_prefs, setting_diffs)
-from pipeline.subtitles import effective_style
+from pipeline.project import (DEFAULT_SETTINGS, DEFAULTS_VERSION, FONTS_DIR, META_KEYS, PROJECTS_DIR,
+                              SETTING_STEP, STEPS, STEP_DIRS, Project, delete_preset, list_projects, load_presets,
+                              load_prefs, merge_settings, save_preset, save_prefs, setting_diffs)
+from pipeline.subtitles import effective_style, overlays_for
 from pipeline.runner import run_pipeline
 
 ROOT = Path(__file__).resolve().parent
@@ -100,13 +103,27 @@ def config():
 
 @app.get("/api/prefs")
 def get_prefs():
-    return jsonify({"api_key": load_prefs().get("api_key", "")})
+    prefs = load_prefs()
+    return jsonify({"api_key": prefs.get("api_key", ""), "discord_webhook": prefs.get("discord_webhook", "")})
+
+
+WEBHOOK_PREFIXES = ("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/",
+                    "https://ptb.discord.com/api/webhooks/", "https://canary.discord.com/api/webhooks/")
 
 
 @app.post("/api/prefs")
 def set_prefs():
-    """Save the Gemini API key locally (plain text in user_prefs.json); empty string forgets it."""
-    save_prefs(api_key=((request.json or {}).get("api_key") or "").strip())
+    """Save the Gemini API key / Discord webhook locally (plain text in user_prefs.json); empty string forgets it."""
+    body = request.json or {}
+    fields = {}
+    if "api_key" in body:
+        fields["api_key"] = (body.get("api_key") or "").strip()
+    if "discord_webhook" in body:
+        hook = (body.get("discord_webhook") or "").strip()
+        if hook and not hook.startswith(WEBHOOK_PREFIXES):
+            return err("That is not a Discord webhook URL (Server Settings > Integrations > Webhooks > Copy URL)")
+        fields["discord_webhook"] = hook
+    save_prefs(**fields)
     return jsonify({"ok": True})
 
 
@@ -198,9 +215,9 @@ def update_settings(pid):
             else:
                 p.reset_from(reset)
         p.save()
-        if "custom_hashtags" in changed_all:
-            render.write_metadata(p)
-        save_prefs(settings=p.settings)  # new projects start from the last-used settings
+        if any(k in changed_all for k in META_KEYS):
+            metadata.write(p)
+        save_prefs(settings=p.settings, defaults_version=DEFAULTS_VERSION)  # new projects start from these
     return jsonify({"reset_from": reset, "project": p.data})
 
 
@@ -231,13 +248,15 @@ def preview(pid):
     body = request.json or {}
     merged = json.loads(json.dumps(DEFAULT_SETTINGS))
     merge_settings(merged, {"style": body.get("style", {}), "format": body.get("format"), "crop_x": body.get("crop_x", 50)})
-    merge_settings(merged, {"effects": {"hook": body.get("hook") or {}}, "layout": body.get("layout") or {}})
+    merge_settings(merged, {"effects": {"hook": body.get("hook") or {}}, "layout": body.get("layout") or {},
+                            "series": body.get("series") or {}})
     fmt = body.get("format") if body.get("format") in ("fit", "fill") else p.settings["format"]
     hk = merged["effects"]["hook"]
     hook = {"text": "WAIT FOR IT", "duration": 5, "size": hk["size"], "color": hk["color"],
             "y": hk["y_percent"]} if hk["enabled"] else None
     try:
-        png = render.preview_png(p, effective_style(merged), fmt, merged["crop_x"], hook, merged["layout"])
+        ov = [o for o in overlays_for(merged, 1, 10) if o["end"] - o["start"] > 5]  # series tag only
+        png = render.preview_png(p, effective_style(merged), fmt, merged["crop_x"], hook, merged["layout"], ov)
     except Exception as e:
         return err(str(e), 500)
     return Response(png, mimetype="image/png")
@@ -250,6 +269,37 @@ def frame(pid):
         return Response(render.frame_png(p), mimetype="image/png")
     except Exception as e:
         return err(str(e), 500)
+
+
+@app.post("/api/projects/<pid>/discord")
+def post_discord(pid):
+    """Post one short (title, question, YouTube link) to the Discord channel of the saved webhook."""
+    p = get_project(pid)
+    body = request.json or {}
+    hook = load_prefs().get("discord_webhook", "")
+    if not hook:
+        return err("Add your Discord webhook URL in step Shorts > Channel and links first")
+    url = (body.get("url") or "").strip()
+    if not url.startswith(("https://youtube.com/", "https://www.youtube.com/", "https://youtu.be/",
+                           "https://m.youtube.com/")):
+        return err("Paste the YouTube link of this short first")
+    s = next((x for x in p.data["shorts"] if x["index"] == body.get("index")), None)
+    if not s:
+        return err("Unknown short", 404)
+    text = f"**{s.get('yt_title') or s['title']}**\n"
+    if s.get("question"):
+        text += f"{s['question']}\n"
+    text += url
+    req = urllib.request.Request(hook, data=json.dumps({"content": text[:1900]}).encode("utf-8"),
+                                 headers={"Content-Type": "application/json", "User-Agent": "ClipSmith"})
+    try:
+        urllib.request.urlopen(req, timeout=15).close()
+    except urllib.error.HTTPError as e:
+        return err(f"Discord refused the post (HTTP {e.code}). Check the webhook URL.", 502)
+    except Exception as e:
+        return err(f"Could not reach Discord: {str(e)[:200]}", 502)
+    p.set_short(s["index"], yt_url=url, discord_posted=True)
+    return jsonify({"ok": True, "project": p.data})
 
 
 @app.get("/api/presets")

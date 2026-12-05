@@ -61,7 +61,7 @@ def _kw_key(word):
     return re.sub(r"[^\w']+", "", word.lower())
 
 
-def build_ass(words, style, hook=None, keywords=None):
+def build_ass(words, style, hook=None, keywords=None, overlays=None):
     primary = ass_color(style["primary"])
     hl = ass_color(style["highlight"])
     back = ass_color(style["shadow_color"], int(round(255 * (1 - style["shadow_opacity"] / 100))))
@@ -115,9 +115,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             events.append(f"Dialogue: 0,{_t(start)},{_t(end)},Default,,0,0,0,,{pos}{' '.join(parts)}")
     if hook and hook.get("text"):  # bold title card that pops in at the start
         hy = int(H * hook["y"] / 100)
+        # readable on the very first frame (85 %), settles to full size within 0.15 s
         tags = (f"{{\\an5\\pos({W // 2},{hy})\\fs{int(hook['size'])}\\b1\\1c{ass_color(hook['color'])}\\3c&H000000&"
-                f"\\bord8\\fad(0,250)\\fscx60\\fscy60\\t(0,180,\\fscx100\\fscy100)}}")
+                f"\\bord8\\fad(0,250)\\fscx85\\fscy85\\t(0,150,\\fscx100\\fscy100)}}")
         events.append(f"Dialogue: 1,{_t(0)},{_t(float(hook['duration']))},Default,,0,0,0,,{tags}{_esc(hook['text'], True)}")
+    for o in overlays or []:  # series tag, "full episode" end text
+        oy = int(H * o["y"] / 100)
+        tags = (f"{{\\an5\\pos({W // 2},{oy})\\fs{int(o['size'])}\\b1\\1c{ass_color(o['color'])}"
+                f"\\1a&H{o.get('alpha', 0):02X}&\\3c&H000000&\\bord{o.get('bord', 5)}\\shad0\\fad({o.get('fade', 0)},0)}}")
+        events.append(f"Dialogue: 2,{_t(o['start'])},{_t(o['end'])},Default,,0,0,0,,{tags}{_esc(o['text'], True)}")
     return header + "\n".join(events) + "\n"
 
 
@@ -168,6 +174,27 @@ def hook_for(p, s, text=None, duration=None):
             "duration": duration or hk["duration"], "size": hk["size"], "color": hk["color"], "y": hk["y_percent"]}
 
 
+def overlays_for(settings, index, duration):
+    """Extra on-screen texts of a short: series tag (whole short) and the "full episode" end text."""
+    out = []
+    ser = settings.get("series") or {}
+    if ser.get("enabled") and ser.get("name", "").strip():
+        out.append({"text": f"{ser['name'].strip()} #{index}", "start": 0, "end": duration, "y": 9,
+                    "size": int(ser.get("size", 40)), "color": "#FFFFFF", "alpha": 0x30, "bord": 3})
+    cta = settings["effects"].get("cta") or {}
+    if cta.get("enabled") and cta.get("text", "").strip():
+        d = min(float(cta.get("duration", 2)), duration / 3)
+        out.append({"text": cta["text"].strip(), "start": max(0.0, duration - d), "end": duration,
+                    "y": float(cta.get("y_percent", 80)), "size": int(cta.get("size", 64)),
+                    "color": cta.get("color", "#FFFFFF"), "fade": 150})
+    return out
+
+
+def short_duration(s):
+    plan = s.get("plan") or {}
+    return float(plan.get("out_dur") or (s["end"] - s["start"]))
+
+
 def run(ctx):
     p = ctx.project
     tr = load_transcript(p)
@@ -178,7 +205,9 @@ def run(ctx):
         ctx.check()
         name = short_name(s["index"])
         words = short_words(p, tr, s)
-        (out_dir / f"{name}.ass").write_text(build_ass(words, style, hook_for(p, s), s.get("keywords")), encoding="utf-8")
+        ov = overlays_for(p.settings, s["index"], short_duration(s))
+        (out_dir / f"{name}.ass").write_text(build_ass(words, style, hook_for(p, s), s.get("keywords"), ov),
+                                             encoding="utf-8")
         (out_dir / f"{name}.srt").write_text(build_srt(words, style), encoding="utf-8")
         p.set_short(s["index"], subtitles="done")
         p.set_step("subtitles", "running", f"Subtitles {n + 1}/{len(shorts)}", (n + 1) / len(shorts))

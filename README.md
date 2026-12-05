@@ -4,7 +4,12 @@
 
 ClipSmith runs in your browser on your own computer. You give it a long video, an AI (Google Gemini) picks the most
 viral moments, and ClipSmith cuts them into vertical 1080x1920 Shorts with animated subtitles, a hook title, a whoosh
-intro, punch-in zooms and more. It also writes a title, description and hashtags for each Short.
+intro, punch-in zooms, a seamless loop and more. It also writes the title, description (with your episode and Discord
+links), hashtags and a pinned-comment question for each Short.
+
+It is built around how YouTube Shorts are ranked: viewers decide in the first second or two whether to swipe away, and
+how much of a Short they watch (and whether it loops) decides how far it is pushed. So ClipSmith starts every Short on
+its strongest line, keeps it short, cuts dead air and makes the ending flow back into the start.
 
 ![Shorts settings](docs/screenshots/1-shorts.jpg)
 
@@ -12,7 +17,8 @@ intro, punch-in zooms and more. It also writes a title, description and hashtags
 
 1. **Transcribes** your video locally (word-level timestamps, [faster-whisper](https://github.com/SYSTRAN/faster-whisper)).
 2. **Finds the viral moments.** The transcript text is sent to Gemini with a prompt tuned for Minecraft
-   (clutch saves, fails, chaotic banter, big reveals, strong reactions). It picks the best N moments that fit your length range.
+   (clutch saves, fails, chaotic banter, big reveals, strong reactions). It picks the best N moments that fit your length range,
+   starting each one on a line that grabs attention, and ranks them by viral score and hook strength.
 3. **Cuts** each moment, optionally trimming dead air.
 4. **Styles** it: vertical layout, subtitles, effects.
 5. **Renders** the finished Shorts and saves every step in its own folder, so an interrupted run can be resumed.
@@ -21,23 +27,27 @@ intro, punch-in zooms and more. It also writes a title, description and hashtags
 
 | | |
 |---|---|
-| **Amount and length** | Choose how many Shorts (e.g. 10 or 15) and the min/max length (default 30-60 s). |
+| **Amount and length** | Choose how many Shorts (e.g. 10 or 15) and the min/max length (default 15-40 s). The AI picks the length of each moment inside that range. |
 | **Two formats** | *Fit + blurred*: video at full width over a zoomed, blurred copy of itself. *Fill height*: zoomed so the whole height is filled (with a crop-position slider). |
 | **Subtitle styler** | Font, size, bold, uppercase, colors, spoken-word highlight, words per line, outline, drop shadow, position, with a live preview rendered by the same engine as the final video. |
-| **Whoosh + blend-in intro** | The Short opens with a whoosh while the picture blends in (zoom + fade, fade from black, or white flash). |
-| **Hook title card** | AI-written 3-6 word text that pops in at the start. |
+| **Whoosh + instant intro** | The Short starts on frame 1 with a whoosh and a quick zoom settle (no fade). Fade from black or a white flash are optional. |
+| **Hook title card** | AI-written 3-6 word text, readable from the very first frame. |
 | **Punch-in zooms** | Quick zooms on the funniest or loudest moments (AI picks + loudness peaks) with a thud sound. |
-| **Loop-friendly ending** | Short fade at the end so the Short flows back into its start. |
+| **Seamless loop** | The last moment blends into the first frame, picture and sound, so the replay has no visible jump. The AI also prefers endings that flow back into the opening line. |
 | **Trim silences** | Cuts pauses with no speech *and* no game sound. |
 | **Normalize loudness** | Evens out voice vs game volume. |
-| **AI upload text** | Title, description and hashtags for each Short, shown in the app and saved as a `.txt`. |
+| **AI upload text** | Title (with your title format), description with episode link, Discord link and hashtags, a pinned-comment question and a short checklist, shown in the app and saved as a `.txt`. |
+| **Episode + Discord links** | Your full-episode link and Discord invite go into every description; the checklist reminds you to set the full episode as the Short's *Related video*. |
+| **Post to Discord** | Paste the Short's YouTube link and post it (title, question, link) to your Discord channel through a webhook. |
+| **Series tag** | A small "WYRD EP8 #3" text at the top of every Short, and an optional title format like `{title} \| {series} #{n}`. |
+| **"Full episode" end text** | Optional text in the last seconds that points at the Related video link. |
 | **Keyword emphasis** | Gemini picks the key words of each Short; they get their own color and size in the captions. |
 | **Glossary** | List player names, servers and mods. Whisper and Gemini get them as hints and near-miss caption words are corrected. |
-| **Custom hashtags** | Your own hashtags (e.g. `#wyrdcraft`) are added to every short, the upload text and the TikTok caption. |
+| **Custom hashtags** | Your own hashtags (e.g. `#wyrdcraft`) are added to every short, the upload text and the Reels caption. |
 | **Presets** | Save subtitle style, effects, format and layout under a name (built-in: Clean, Hype, Chill) and reuse it. |
-| **Cold-open teaser** | Replays the most shocking 2-3 seconds before the Short starts, with a softer whoosh into the real beginning. |
+| **Cold-open teaser** | Replays the most shocking 2-3 seconds before longer Shorts start (default: 30 s and up), with a softer whoosh into the real beginning. |
 | **Gameplay + facecam layout** | Gameplay on top, your facecam below (drag a box around it), captions on the seam. |
-| **Export for TikTok** | Ready-to-upload `07_tiktok/` folder: numbered videos, TikTok captions, optional faster hook text. |
+| **Export for Reels** | Ready-to-upload `07_reels/` folder for Instagram and Facebook Reels: the same videos (no watermark) with captions and 3-5 hashtags, without `#shorts`. |
 | **Resumable projects** | Every step is saved; reopen a project (or its `project.json`) and continue where it stopped. |
 | **Remembers your setup** | Your API key and last-used settings are saved for the next session. |
 
@@ -142,7 +152,7 @@ project.json        settings and progress (open this to resume)
 04_cuts/            the raw cut of each moment
 05_subtitles/       .ass (styled) and .srt subtitle files
 06_shorts/          the finished Shorts (.mp4) and their upload text (.txt)
-07_tiktok/          (optional) videos + captions ready to upload to TikTok
+07_reels/           (optional) videos + captions ready for Instagram / Facebook Reels
 ```
 
 The finished Shorts are 1080x1920, H.264 video and AAC audio.
@@ -167,9 +177,20 @@ The finished Shorts are 1080x1920, H.264 video and AAC audio.
 | "Cache entry deserialization failed" during install | A harmless pip warning. `pip cache purge` clears it. |
 | Trimmed Short is shorter than the minimum | Silence trimming removes time. Turn it off or lower the minimum length. |
 
-## Posting to TikTok
+## Posting
 
-ClipSmith does not post for you: TikTok's API only allows private posts until an app passes an audit, so each user would need their own approved developer app. Instead, enable **Export for TikTok** (Effects step), then upload the files from `07_tiktok/` with TikTok Studio (desktop, scheduling up to 10 days ahead) or a scheduler such as Metricool, and paste the caption from the matching `.txt`.
+ClipSmith does not upload for you. YouTube locks videos uploaded through the API to private unless the app has passed
+Google's compliance audit, so every user would need their own audited app. Upload the Shorts from `06_shorts/` in YouTube
+Studio and copy the title, description and pinned comment from the app (or the `.txt`). Then:
+
+1. Set **Related video** to the full episode (YouTube Studio > Details). It is the clickable link under a Short; links in
+   Shorts comments are not clickable.
+2. Pin the question as the first comment.
+3. Paste the Short's link into ClipSmith and press **Post to Discord** (needs a webhook: Discord > Server Settings >
+   Integrations > Webhooks > New Webhook > Copy URL, then paste it in step *Shorts* > *Channel and links*).
+
+For Instagram and Facebook Reels, enable **Export for Reels** and upload the files from `07_reels/` with the caption from
+the matching `.txt`.
 
 ## Limitations
 

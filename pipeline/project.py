@@ -22,7 +22,7 @@ STEP_DIRS = {
     "cut": "04_cuts",
     "subtitles": "05_subtitles",
     "render": "06_shorts",
-    "export": "07_tiktok",
+    "export": "07_reels",
 }
 
 DEFAULT_STYLE = {
@@ -47,8 +47,8 @@ DEFAULT_STYLE = {
 
 DEFAULT_SETTINGS = {
     "count": 10,
-    "min_len": 30,
-    "max_len": 60,
+    "min_len": 15,
+    "max_len": 40,
     "format": "fit",          # "fit" (blurred zoomed bg) or "fill" (height filled)
     "crop_x": 50,             # fill only: horizontal crop position 0-100
     "whisper_model": "small",
@@ -56,19 +56,25 @@ DEFAULT_SETTINGS = {
     "gemini_model": "",
     "custom_hashtags": "",    # always added to every short's hashtags, e.g. "#wyrdcraft #smp"
     "glossary": "",           # names/terms (one per line or comma separated): Whisper hint + Gemini + caption fix
+    "episode_url": "",        # full episode on YouTube: linked in every description (+ Related Video reminder)
+    "discord_url": "",        # Discord invite link added to every description
+    "title_format": "{title}",  # tokens: {title} {series} {n}
+    "series": {"enabled": False, "name": "", "size": 40},  # small "WYRD EP8 #3" tag at the top of every short
     "style": DEFAULT_STYLE,
     "layout": {"mode": "single", "split_ratio": 62,   # split: gameplay on top (62 %), facecam below
                "cam": {"x": 0.68, "y": 0.58, "w": 0.30, "h": 0.40}},  # facecam box in the source (0-1)
     "effects": {
-        "intro": {"enabled": True, "style": "zoom", "duration": 0.6, "whoosh": True, "whoosh_volume": 55},
+        "intro": {"enabled": True, "style": "zoom", "duration": 0.5, "whoosh": True, "whoosh_volume": 55},
         "hook": {"enabled": True, "duration": 2.5, "size": 96, "color": "#FFD400", "y_percent": 20},
         "zoom": {"enabled": True, "strength": 10, "max_per_short": 3, "sfx": True},
-        "loop": {"enabled": False, "fade": 0.4},
+        "loop": {"enabled": True, "blend": 0.35},   # last moment blends into the first frame
         "audio": {"normalize": True},
-        "trim": {"enabled": False, "min_pause": 0.8},
+        "trim": {"enabled": True, "min_pause": 0.5},
         "metadata": {"enabled": True},
-        "teaser": {"enabled": False, "duration": 2.5},
-        "tiktok": {"enabled": False, "hook_variant": True},
+        "teaser": {"enabled": True, "duration": 2.5, "min_short": 30},  # only shorts at least min_short s long
+        "cta": {"enabled": False, "text": "FULL EPISODE \u2193", "duration": 2.0, "size": 64,
+                "color": "#FFFFFF", "y_percent": 80},
+        "reels": {"enabled": False},
     },
 }
 
@@ -83,6 +89,10 @@ SETTING_STEP = {
     "style": "subtitles",
     "glossary": "subtitles",
     "custom_hashtags": "export",
+    "episode_url": None,
+    "discord_url": None,
+    "title_format": "export",
+    "series": "subtitles",
     "layout": "subtitles",
     "format": "render",
     "crop_x": "render",
@@ -93,9 +103,27 @@ SETTING_STEP = {
     "effects.hook": "subtitles",
     "effects.trim": "cut",
     "effects.teaser": "cut",
-    "effects.tiktok": "export",
+    "effects.cta": "subtitles",
+    "effects.reels": "export",
     "effects.metadata": None,
 }
+
+# Settings that only change the upload text (title, description, links): rewritten without re-rendering.
+META_KEYS = ("custom_hashtags", "episode_url", "discord_url", "title_format", "series", "effects.metadata")
+
+# v2 defaults (shorter shorts, instant intro, loop, trim, teaser) replace last-used values saved by v1.
+DEFAULTS_VERSION = 2
+V1_KEYS = (("min_len",), ("max_len",), ("effects", "intro"), ("effects", "loop"), ("effects", "trim"),
+           ("effects", "teaser"))
+
+
+def _norm(v):
+    """Compare-friendly value: browsers report colors in lower case (#ffd400 == #FFD400)."""
+    if isinstance(v, dict):
+        return {k: _norm(x) for k, x in v.items()}
+    if isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", v):
+        return v.lower()
+    return v
 
 
 def setting_diffs(old, new):
@@ -105,7 +133,7 @@ def setting_diffs(old, new):
         a, b = old, new
         for part in k.split("."):
             a, b = (a or {}).get(part), (b or {}).get(part)
-        if a != b:
+        if _norm(a) != _norm(b):
             out.append(k)
     return out
 
@@ -115,12 +143,12 @@ PRESET_KEYS = ("style", "effects", "format", "crop_x", "layout")
 
 BUILTIN_PRESETS = {
     "Clean": {"style": {"size": 72, "highlight_words": False, "emphasis": False, "outline": 5},
-              "effects": {"zoom": {"enabled": False}, "intro": {"style": "fade"}}},
+              "effects": {"zoom": {"enabled": False}, "intro": {"style": "zoom", "whoosh_volume": 35}}},
     "Hype": {"style": {"size": 86, "highlight_words": True, "emphasis": True, "words_per_line": 2},
              "effects": {"zoom": {"enabled": True, "strength": 14, "max_per_short": 4},
                          "intro": {"style": "flash"}, "hook": {"enabled": True}}},
     "Chill": {"style": {"size": 70, "highlight": "#7CFFCB", "emphasis": True, "words_per_line": 4},
-              "effects": {"zoom": {"strength": 6, "max_per_short": 2}, "loop": {"enabled": True}}},
+              "effects": {"zoom": {"strength": 6, "max_per_short": 2}, "loop": {"enabled": True, "blend": 0.5}}},
 }
 
 
@@ -158,6 +186,18 @@ def custom_tags(text):
         if t and ("#" + t).lower() not in [o.lower() for o in out]:
             out.append("#" + t)
     return out[:15]
+
+
+def format_title(settings, s):
+    """Upload title from the title format, e.g. "{title} | {series} #{n}"."""
+    ser = (settings.get("series") or {}).get("name", "").strip()
+    fmt = settings.get("title_format") or "{title}"
+    if not ser:  # no series name: drop the parts of the format that use it
+        fmt = " | ".join(part for part in fmt.split("|") if "{series}" not in part) or "{title}"
+    out = fmt.replace("{title}", s.get("title", "")) \
+        .replace("{series}", ser).replace("{n}", str(s.get("index", "")))
+    out = re.sub(r"\s{2,}", " ", out).strip(" |-")
+    return out[:100] or s.get("title", "")
 
 
 def merged_tags(settings, s):
@@ -209,7 +249,7 @@ class Project:
         p = cls(PROJECTS_DIR / pid)
         p.dir.mkdir(parents=True)
         merged = deepcopy(DEFAULT_SETTINGS)
-        merge_settings(merged, load_prefs().get("settings", {}))  # start from last-used settings
+        merge_settings(merged, last_used_settings())  # start from last-used settings
         merge_settings(merged, settings or {})
         p.data = {
             "version": 1,
@@ -344,6 +384,20 @@ def load_prefs():
         return json.loads(PREFS_FILE.read_text(encoding="utf-8"))
     except Exception:
         return {}
+
+
+def last_used_settings():
+    """Last-used settings for new projects; values saved under older defaults are dropped for the new ones."""
+    prefs = load_prefs()
+    st = deepcopy(prefs.get("settings") or {})
+    if prefs.get("defaults_version", 1) < DEFAULTS_VERSION:
+        for path in V1_KEYS:
+            d = st
+            for k in path[:-1]:
+                d = d.get(k) if isinstance(d, dict) else None
+            if isinstance(d, dict):
+                d.pop(path[-1], None)
+    return st
 
 
 def save_prefs(**fields):

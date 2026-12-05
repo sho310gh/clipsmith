@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from . import edit, sfx
-from .project import FONTS_DIR, merged_tags, safe_replace, short_name
+from .project import FONTS_DIR, safe_replace, short_name
 from .subtitles import build_ass, effective_style, sample_words
 
 W, H = 1080, 1920
@@ -20,8 +20,8 @@ def ass_filter(ass_name):
     return f
 
 
-def build_filter(fmt, crop_x, post, layout=None):
-    """Return a filter_complex video part ending in [v]. `post` is the chain applied after layout."""
+def build_filter(fmt, crop_x, post, layout=None, out="v"):
+    """Return a filter_complex video part ending in [out]. `post` is the chain applied after layout."""
     if layout and layout.get("mode") == "split":
         r = max(0.35, min(0.8, float(layout.get("split_ratio", 62)) / 100))
         ht = int(round(H * r / 2)) * 2
@@ -34,22 +34,24 @@ def build_filter(fmt, crop_x, post, layout=None):
                 f"[g]scale={W}:{ht}:force_original_aspect_ratio=increase,crop={W}:{ht}:(iw-{W})*{cx}:(ih-{ht})/2[gp];"
                 f"[c]crop=trunc(iw*{w:.4f}/2)*2:trunc(ih*{h:.4f}/2)*2:trunc(iw*{x:.4f}/2)*2:trunc(ih*{y:.4f}/2)*2,"
                 f"scale={W}:{hc}:force_original_aspect_ratio=increase,crop={W}:{hc}[cp];"
-                f"[gp][cp]vstack=inputs=2,setsar=1[v0];[v0]{post}[v]")
+                f"[gp][cp]vstack=inputs=2,setsar=1[v0];[v0]{post}[{out}]")
     if fmt == "fill":
         cx = max(0, min(100, float(crop_x))) / 100
         return (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,"
-                f"crop={W}:{H}:(iw-{W})*{cx}:(ih-{H})/2,setsar=1[v0];[v0]{post}[v]")
+                f"crop={W}:{H}:(iw-{W})*{cx}:(ih-{H})/2,setsar=1[v0];[v0]{post}[{out}]")
     # fit: sharp video at full width on top of a zoomed, blurred copy of itself
     return (f"[0:v]split=2[a][b];"
             f"[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=6,"
             f"scale={W}:{H},eq=brightness=-0.08[bg];"
-            f"[b]scale={W}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v0];[v0]{post}[v]")
+            f"[b]scale={W}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v0];[v0]{post}[{out}]")
 
 
 # ---------------------------------------------------------------- cut
 def pick_teaser(s, cfg):
     """Teaser window relative to the short start: Gemini's pick, else the first AI peak. None if neither fits."""
     dur = float(s["end"]) - float(s["start"])
+    if dur < float(cfg.get("min_short", 0)):  # short clips get no cold open, they need to start right away
+        return None
     want = max(1.5, min(4.5, float(cfg.get("duration", 2.5))))
     tz = s.get("teaser")
     if tz:
@@ -154,23 +156,32 @@ def build_render(settings, plan, ass_name, has_audio):
         f = "(" + "+".join(terms) + ")"
         post.append(f"scale=w='trunc({W}*(1+{f})/2)*2':h='trunc({H}*(1+{f})/2)*2':eval=frame,crop={W}:{H}")
     post.append(ass_filter(ass_name))
-    if intro["enabled"]:
+    if intro["enabled"]:  # "zoom" starts on frame 1 with no fade: the first second decides the swipe
         d = max(0.2, float(intro["duration"]))
         if intro["style"] == "flash":
             post.append("fade=t=in:st=0:d=0.3:color=white")
-        else:
-            post.append(f"fade=t=in:st=0:d={d if intro['style'] == 'fade' else min(d, 0.35)}")
-    if loop["enabled"]:
-        L = min(float(loop["fade"]), D / 3)
-        post.append(f"fade=t=out:st={max(0, D - L):.3f}:d={L:.3f}")
-    graph = build_filter(settings["format"], settings["crop_x"], ",".join(post), settings.get("layout"))
+        elif intro["style"] == "fade":
+            post.append(f"fade=t=in:st=0:d={d}")
+    L = min(float(loop.get("blend", 0.35)), D / 4) if loop["enabled"] else 0
+    if L >= 0.1:
+        # seamless loop: the last moment cross-fades into the very first frame, so the replay has no visible jump
+        graph = build_filter(settings["format"], settings["crop_x"], ",".join(post), settings.get("layout"), out="vl")
+        graph += (f";[vl]split=2[va][vb];[vb]trim=end_frame=1,setpts=PTS-STARTPTS,"
+                  f"tpad=stop_mode=clone:stop_duration={L:.3f}[vs];"
+                  f"[va][vs]xfade=transition=fade:duration={L:.3f}:offset={max(0.0, D - L):.3f}[v]")
+    else:
+        graph = build_filter(settings["format"], settings["crop_x"], ",".join(post), settings.get("layout"))
 
     # audio: loudness, whoosh at the start, pops on zoom punches, loop fade
     inputs = []
     if has_audio:
         chain = (["loudnorm=I=-14:TP=-1.5:LRA=11"] if fx["audio"]["normalize"] else []) + \
                 ["aresample=48000", "aformat=channel_layouts=stereo"]
-        parts, mix, idx = [f"[0:a]{','.join(chain)}[m]"], ["[m]"], 1
+        if L >= 0.1:  # keep the first moment of clean audio for the loop cross-fade
+            parts, mix, idx = [f"[0:a]{','.join(chain)},asplit=2[m][mh]",
+                               f"[mh]atrim=0:{L:.3f},asetpts=PTS-STARTPTS[head]"], ["[m]"], 1
+        else:
+            parts, mix, idx = [f"[0:a]{','.join(chain)}[m]"], ["[m]"], 1
         norm = "aresample=48000,aformat=channel_layouts=stereo"
         if intro["enabled"] and intro["whoosh"]:
             inputs.append(sfx.get("whoosh"))
@@ -197,9 +208,11 @@ def build_render(settings, plan, ass_name, has_audio):
             parts.append(f"{''.join(mix)}amix=inputs={len(mix)}:duration=first:normalize=0[a0]")
         else:
             parts.append("[m]anull[a0]")
-        if loop["enabled"]:
-            L = min(float(loop["fade"]), D / 3)
-            parts.append(f"[a0]afade=t=out:st={max(0, D - L):.3f}:d={L:.3f}[a]")
+        if L >= 0.1:  # the end blends into the start of the audio, matching the picture
+            ms = int(round((D - L) * 1000))
+            parts.append(f"[a0]atrim=0:{D:.3f},afade=t=out:st={D - L:.3f}:d={L:.3f}[a1];"
+                         f"[head]afade=t=in:st=0:d={L:.3f},adelay={ms}|{ms}[a2];"
+                         f"[a1][a2]amix=inputs=2:duration=first:normalize=0[a]")
         else:
             parts.append("[a0]anull[a]")
         graph += ";" + ";".join(parts)
@@ -220,7 +233,7 @@ def render_short(ctx, p, s, ass_name, out, step, n, total):
         args += ["-i", str(Path(f).resolve())]
     args += ["-filter_complex", graph, "-map", "[v]"] + (["-map", "[a]"] if has_audio else []) + \
         CODEC_V + ["-crf", "18", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp.resolve())]
-    label = "Rendering" if step == "render" else "TikTok variant"
+    label = "Rendering"
     ctx.ffmpeg(args, duration=plan["out_dur"], cwd=str(sub_dir),
                on_progress=lambda f: p.set_step(step, "running", f"{label} {n + 1}/{total}", (n + f) / total))
     safe_replace(tmp, out)
@@ -240,32 +253,18 @@ def run_render(ctx):
         render_short(ctx, p, s, f"{name}.ass", out, "render", n, total)
         p.set_short(s["index"], render="done")
         p.set_step("render", "running", f"Rendering {n + 1}/{total}", (n + 1) / total)
-    write_metadata(p)
-
-
-def write_metadata(p):
-    """Upload text (title, description, hashtags) next to each finished short."""
-    if not p.settings["effects"]["metadata"]["enabled"]:
-        return
-    out_dir = p.step_dir("render")
-    for s in p.data["shorts"]:
-        if s.get("render") != "done":
-            continue
-        tags = " ".join(merged_tags(p.settings, s))
-        text = f"TITLE\n{s['title']}\n\nDESCRIPTION\n{s.get('description') or s.get('reason', '')}\n\nHASHTAGS\n{tags}\n"
-        if s.get("tiktok_caption"):
-            text += f"\nTIKTOK CAPTION\n{s['tiktok_caption']}\n"
-        (out_dir / f"{short_name(s['index'])}.txt").write_text(text, encoding="utf-8")
+    from . import metadata
+    metadata.write(p)
 
 
 # ---------------------------------------------------------------- preview
-def preview_png(project, style, fmt, crop_x, hook=None, layout=None):
+def preview_png(project, style, fmt, crop_x, hook=None, layout=None, overlays=None):
     """One 540x960 frame with sample subtitles (and hook text) through the same layout and libass as the real render."""
     src = project.source_path()
     t = project.data["source"]["duration"] * 0.3
     with tempfile.TemporaryDirectory() as tmp:
         tmpd = Path(tmp)
-        (tmpd / "sample.ass").write_text(build_ass(sample_words(), style, hook, ["insane"]), encoding="utf-8")
+        (tmpd / "sample.ass").write_text(build_ass(sample_words(), style, hook, ["insane"], overlays), encoding="utf-8")
         graph = build_filter(fmt, crop_x, f"setpts=PTS+0.8/TB,{ass_filter('sample.ass')},scale=540:960", layout)
         r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(src),
                             "-filter_complex", graph, "-map", "[v]", "-frames:v", "1", "-y", "preview.png"],

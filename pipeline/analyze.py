@@ -17,34 +17,39 @@ VIRAL_PROMPT = """You are an expert short-form video editor who turns long Minec
 Below is a timestamped transcript of one video. Each line is "[start-end] text" with times in seconds.
 Select the <<COUNT>> best moments to turn into standalone Shorts.
 
+How YouTube judges a Short: viewers decide in under 2 seconds whether to swipe away, then the share of the Short they watch and whether it loops decide how far it is pushed. So:
+- The FIRST spoken words must already grab: a reaction, a bold claim, a question, shouting, or the problem itself. Start the Short exactly there. Skip warm-up talk and setup that the moment still makes sense without.
+- Keep it as short as the payoff allows. Funny moments usually work at 15-28 seconds; a mini-story can use up to <<MAX>> seconds. Never pad.
+- End right after the payoff lands (the punchline, the reaction, the reveal). Prefer an ending that flows back into the opening line, so a replay feels seamless. Never end on filler ("anyway", "so yeah", "let's go to...") or an outro.
+
 What makes a Minecraft moment viral (prefer these):
-- A strong hook in the first 3 seconds: a bold claim, a question, shouting, a surprise, or an immediate problem.
 - Clutch saves, near-death escapes, last-second wins, impossible-looking luck.
 - Funny fails, deaths, trolling, pranks, betrayals, and chaotic banter between players.
 - Big payoffs: rare finds, boss fights, raids, huge builds or redstone contraptions being revealed, successful gambles.
 - Strong emotional reactions: screaming, laughing, disbelief, rage, celebration.
 - Quotable one-liners and punchlines. A clear mini-story: setup, tension, payoff.
-- Cliffhangers or "wait for it" moments that make people watch to the end.
+- Moments that make viewers want to comment (a choice, a debate, "who was right?").
 
 Avoid:
 - Silence, menus, inventory management, long travelling, idle mining or farming without commentary.
 - Moments that need outside context to understand, and rambling explanations without action.
-- Starting or ending mid-sentence. Start at the beginning of a sentence and end after the payoff finishes.
+- Starting or ending mid-sentence.
 
 Rules:
 - Every Short must be between <<MIN>> and <<MAX>> seconds long (end minus start). Never exceed <<MAX>> seconds.
 - Shorts must not overlap each other.
 - Use the exact second values from the transcript timestamps for start and end.
-- Give each Short a catchy title (max 8 words) and a viral score from 1 to 100.
-- "hook": 3 to 6 words of bold on-screen text shown in the first 2 seconds that creates curiosity or states the payoff (e.g. "HE SURVIVED THIS?!"). No hashtags, no emojis.
+- "title": catchy, max 8 words, makes people curious (no clickbait that the Short does not deliver).
+- "score": viral potential from 1 to 100. "hook_strength": 1 to 10, how strongly the first 2 seconds stop the scroll.
+- "hook": 3 to 6 words of bold on-screen text shown from the first frame that creates curiosity or states the stakes (e.g. "HE SURVIVED THIS?!"). No hashtags, no emojis.
 - "peaks": up to 3 timestamps in seconds (inside start and end, at least 3 seconds apart, not in the first 2 seconds) of the funniest or most intense moments, where a quick zoom would land.
-- "description": one or two sentences for the YouTube description. "hashtags": 5 to 8 relevant hashtags starting with # (always include #minecraft and #shorts).
+- "description": one or two sentences for the YouTube description. "hashtags": 3 to 6 relevant hashtags starting with # (always include #minecraft and #shorts).
 - "keywords": up to 8 single words that are spoken in the Short and carry the meaning (names, numbers, items, mobs, the punchline word); they get highlighted in the captions.
-- "tiktok_caption": one punchy line (max 120 characters, no hashtags) for TikTok. "tiktok_hook": 2 to 4 words of on-screen text, even faster and blunter than "hook".
-- "teaser": the single most shocking 2 to 3 second moment of the Short as {"start": s, "end": e} (seconds, inside the Short, at least 8 seconds after its start). It is replayed as a cold open before the Short begins.
+- "question": one short, specific question (max 100 characters) that viewers want to answer in the comments, about this exact moment (e.g. "Would you have trusted him with the diamonds?"). Used as the pinned comment and in Discord.
+- "teaser": the single most shocking 2 to 3 second moment of the Short as {"start": s, "end": e} (seconds, inside the Short, at least 8 seconds after its start). It may be replayed as a cold open before the Short begins.
 
 Return ONLY a JSON array, no prose, in this format:
-[{"start": 123.4, "end": 171.0, "title": "...", "score": 92, "reason": "one sentence why it works", "hook": "...", "peaks": [140.2, 155.8], "description": "...", "hashtags": ["#minecraft", "#shorts"], "keywords": ["creeper", "diamond"], "tiktok_caption": "...", "tiktok_hook": "...", "teaser": {"start": 160.0, "end": 162.6}}]
+[{"start": 123.4, "end": 151.0, "title": "...", "score": 92, "hook_strength": 8, "reason": "one sentence why it works", "hook": "...", "peaks": [131.2, 140.8], "description": "...", "hashtags": ["#minecraft", "#shorts"], "keywords": ["creeper", "diamond"], "question": "...", "teaser": {"start": 140.0, "end": 142.6}}]
 
 <<GLOSSARY>>TRANSCRIPT:
 <<TRANSCRIPT>>
@@ -160,6 +165,7 @@ def snap_and_select(cands, words, count, min_len, max_len, total):
         try:
             s, e = float(c["start"]), float(c["end"])
             score = float(c.get("score", 0))
+            hook_strength = max(0.0, min(10.0, float(c.get("hook_strength", 5) or 5)))
         except (KeyError, TypeError, ValueError):
             continue
         if e <= s:
@@ -200,13 +206,12 @@ def snap_and_select(cands, words, count, min_len, max_len, total):
             except (KeyError, TypeError, ValueError):
                 pass
         ok.append({"start": round(s, 2), "end": round(e, 2), "title": str(c.get("title", "Untitled"))[:80],
-                   "score": score, "reason": str(c.get("reason", ""))[:300], "hook": str(c.get("hook", ""))[:60],
+                   "score": score, "hook_strength": hook_strength, "rank": round(0.7 * score + 3 * hook_strength, 1), "reason": str(c.get("reason", ""))[:300], "hook": str(c.get("hook", ""))[:60],
                    "peaks": peaks[:3], "description": str(c.get("description", ""))[:500], "hashtags": tags[:10],
-                   "keywords": kws[:8], "teaser": teaser,
-                   "tiktok_caption": str(c.get("tiktok_caption", ""))[:150], "tiktok_hook": str(c.get("tiktok_hook", ""))[:40]})
-    ok.sort(key=lambda x: -x["score"])
+                   "keywords": kws[:8], "teaser": teaser, "question": str(c.get("question", "")).strip()[:120]})
+    ok.sort(key=lambda x: -x["rank"])  # viral score, weighted towards a strong first 2 seconds
     chosen = []
-    for c in ok:  # greedy: best score first, skip overlaps
+    for c in ok:  # greedy: best rank first, skip overlaps
         if all(min(c["end"], o["end"]) - max(c["start"], o["start"]) <= 0 for o in chosen):
             chosen.append(c)
         if len(chosen) == count:

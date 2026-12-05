@@ -168,13 +168,26 @@ aside{position:sticky;top:78px;align-self:start}
         <h3>Amount and length</h3>
         <div class="row">
           <div class="field"><label>Number of shorts</label><input type="number" data-s="count" min="1" max="30"></div>
-          <div class="field"><label>Min length (s)</label><input type="number" data-s="min_len" min="10" max="170"></div>
+          <div class="field"><label>Min length (s)</label><input type="number" data-s="min_len" min="8" max="170"></div>
           <div class="field"><label>Max length (s)</label><input type="number" data-s="max_len" min="15" max="180"></div>
           <div class="field"><label>Whisper model</label>
             <select data-s="whisper_model"><option>tiny</option><option>base</option><option>small</option><option>medium</option><option>large-v3</option></select></div>
           <div class="field"><label>Spoken language</label>
             <select data-s="language"><option value="auto">Auto-detect</option><option>en</option><option>ja</option><option>de</option><option>fr</option><option>es</option><option>pt</option><option>it</option><option>nl</option><option>pl</option><option>ru</option><option>tr</option><option>ko</option><option>zh</option></select></div>
         </div>
+        <div class="note">Recommended 15&ndash;40 s: shorter Shorts are watched to the end more often. The AI picks the best length for each moment inside your range.</div>
+      </div>
+      <div class="card">
+        <h3>Channel and links</h3>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:240px"><label>Full episode on YouTube (link)</label><input type="text" data-s="episode_url" placeholder="https://youtu.be/..."></div>
+          <div class="field" style="flex:1;min-width:240px"><label>Discord invite link</label><input type="text" data-s="discord_url" placeholder="https://discord.gg/..."></div>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <div class="field" style="flex:1;min-width:240px"><label>Title format &ndash; {title} {series} {n}</label><input type="text" data-s="title_format" placeholder="{title} | {series} #{n}"></div>
+          <div class="field" style="flex:1;min-width:240px"><label>Discord webhook (saved on this computer, for "Post to Discord")</label><input type="password" id="discordHook" autocomplete="off" placeholder="https://discord.com/api/webhooks/..."></div>
+        </div>
+        <div class="note">Both links go into every description. Set the full episode as the short's <b>Related video</b> in YouTube Studio: it is the clickable link under the short (links in Shorts comments are not clickable). Series name: Effects &rarr; Series tag. Changing these does not re-render anything.</div>
       </div>
       <div class="card">
         <h3>Format</h3>
@@ -200,7 +213,7 @@ aside{position:sticky;top:78px;align-self:start}
       <div class="card">
         <h3>Custom hashtags</h3>
         <input type="text" data-s="custom_hashtags" placeholder="#wyrdcraft #smp" style="width:100%">
-        <div class="note">Added to the front of every short's hashtags (copy button, upload .txt and TikTok caption). Changing them does not re-render anything.</div>
+        <div class="note">Added to the front of every short's hashtags (description, upload .txt and Reels caption). Changing them does not re-render anything.</div>
       </div>
       <div class="card">
         <h3>Glossary</h3>
@@ -255,7 +268,7 @@ aside{position:sticky;top:78px;align-self:start}
 
 <script>
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
-const PIPE = {ingest:'Source', transcribe:'Transcribe', analyze:'Find viral moments', cut:'Cut clips', subtitles:'Subtitles', render:'Render + effects', export:'TikTok export'};
+const PIPE = {ingest:'Source', transcribe:'Transcribe', analyze:'Find viral moments', cut:'Cut clips', subtitles:'Subtitles', render:'Render + effects', export:'Reels export'};
 const STEPS = ['Source', 'Shorts', 'Style', 'Effects', 'Process'];
 const STYLE_FIELDS = [
   {k:'style.font', label:'Font', type:'font'},
@@ -277,12 +290,12 @@ const STYLE_FIELDS = [
   {k:'style.emphasis_scale', label:'Keyword size (%)', type:'range', min:100, max:150, step:2},
 ];
 const FX = [
-  {id:'intro', title:'Whoosh + blend-in intro', desc:'The short opens with a whoosh while the picture blends in.', toggle:'effects.intro.enabled', controls:[
-    {k:'effects.intro.style', label:'Blend style', type:'select', opts:[['zoom','Zoom + fade'],['fade','Fade from black'],['flash','White flash']]},
-    {k:'effects.intro.duration', label:'Blend length (s)', type:'range', min:0.2, max:1.5, step:0.1},
+  {id:'intro', title:'Whoosh + instant intro', desc:'Starts on frame 1 with a whoosh and a quick zoom settle. No fade: viewers decide in under 2 seconds.', toggle:'effects.intro.enabled', controls:[
+    {k:'effects.intro.style', label:'Intro style', type:'select', opts:[['zoom','Instant zoom settle (recommended)'],['fade','Fade from black'],['flash','White flash']]},
+    {k:'effects.intro.duration', label:'Settle / fade length (s)', type:'range', min:0.2, max:1.5, step:0.1},
     {k:'effects.intro.whoosh', label:'Whoosh sound', type:'check'},
     {k:'effects.intro.whoosh_volume', label:'Whoosh volume', type:'range', min:10, max:100, step:5}]},
-  {id:'hook', title:'Hook title card', desc:'AI-written 3-6 word text pops in at the start to stop the swipe.', toggle:'effects.hook.enabled', controls:[
+  {id:'hook', title:'Hook title card', desc:'AI-written 3-6 word text, readable from the very first frame, to stop the swipe.', toggle:'effects.hook.enabled', controls:[
     {k:'effects.hook.duration', label:'Show for (s)', type:'range', min:1, max:5, step:0.5},
     {k:'effects.hook.size', label:'Size', type:'range', min:50, max:150, step:2},
     {k:'effects.hook.color', label:'Color', type:'color'},
@@ -291,16 +304,25 @@ const FX = [
     {k:'effects.zoom.strength', label:'Strength (%)', type:'range', min:4, max:20, step:1},
     {k:'effects.zoom.max_per_short', label:'Max per short', type:'range', min:1, max:5, step:1},
     {k:'effects.zoom.sfx', label:'Thud sound on zoom', type:'check'}]},
-  {id:'loop', title:'Loop-friendly ending', desc:'Fades picture and sound at the end so it flows back into the start.', toggle:'effects.loop.enabled', controls:[
-    {k:'effects.loop.fade', label:'Fade length (s)', type:'range', min:0.2, max:1, step:0.1}]},
+  {id:'loop', title:'Seamless loop', desc:'The last moment blends into the first frame (picture and sound), so the replay has no visible jump. Replays count.', toggle:'effects.loop.enabled', controls:[
+    {k:'effects.loop.blend', label:'Blend length (s)', type:'range', min:0.2, max:1, step:0.05}]},
   {id:'trim', title:'Trim silences', desc:'Cuts pauses with no speech and no game sound. Shorts can end up shorter than your minimum length.', toggle:'effects.trim.enabled', controls:[
     {k:'effects.trim.min_pause', label:'Shortest pause (s)', type:'range', min:0.4, max:2, step:0.1}]},
-  {id:'teaser', title:'Cold-open teaser', desc:'Replays the most shocking 2-3 s at the very start, then the short begins. Re-cuts the clips.', toggle:'effects.teaser.enabled', controls:[
-    {k:'effects.teaser.duration', label:'Teaser length (s)', type:'range', min:1.5, max:4.5, step:0.5}]},
-  {id:'tiktok', title:'Export for TikTok', desc:'Ready-to-upload folder 07_tiktok: videos, TikTok captions and optionally a blunter hook text.', toggle:'effects.tiktok.enabled', controls:[
-    {k:'effects.tiktok.hook_variant', label:'Faster hook variant (re-renders)', type:'check'}]},
+  {id:'teaser', title:'Cold-open teaser', desc:'Replays the most shocking 2-3 s at the very start of longer shorts, then the short begins. Re-cuts the clips.', toggle:'effects.teaser.enabled', controls:[
+    {k:'effects.teaser.duration', label:'Teaser length (s)', type:'range', min:1.5, max:4.5, step:0.5},
+    {k:'effects.teaser.min_short', label:'Only for shorts from (s)', type:'range', min:15, max:60, step:5}]},
+  {id:'series', title:'Series tag', desc:'Small "WYRD EP8 #3" text at the top of every short. Recognisable series get binged and followed.', toggle:'series.enabled', controls:[
+    {k:'series.name', label:'Series / episode', type:'text', ph:'WYRD EP8'},
+    {k:'series.size', label:'Size', type:'range', min:28, max:70, step:2}]},
+  {id:'cta', title:'"Full episode" end text', desc:'A short text in the last seconds pointing at the Related video link under the short.', toggle:'effects.cta.enabled', controls:[
+    {k:'effects.cta.text', label:'Text', type:'text', ph:'FULL EPISODE \u2193'},
+    {k:'effects.cta.duration', label:'Show for (s)', type:'range', min:1, max:4, step:0.5},
+    {k:'effects.cta.size', label:'Size', type:'range', min:40, max:110, step:2},
+    {k:'effects.cta.color', label:'Color', type:'color'},
+    {k:'effects.cta.y_percent', label:'Vertical position', type:'range', min:50, max:90, step:1}]},
+  {id:'reels', title:'Export for Instagram + Facebook Reels', desc:'Folder 07_reels: the same videos (no watermark) with Reels captions and 3-5 hashtags, without #shorts.', toggle:'effects.reels.enabled', controls:[]},
   {id:'audio', title:'Normalize loudness', desc:'Evens out voice vs game volume to a standard level.', toggle:'effects.audio.normalize', controls:[]},
-  {id:'metadata', title:'AI upload text', desc:'Title, description and hashtags for every short, saved as a .txt next to it.', toggle:'effects.metadata.enabled', controls:[]},
+  {id:'metadata', title:'AI upload text', desc:'Title, description with your links and hashtags, a pinned-comment question and a checklist, saved as a .txt next to every short.', toggle:'effects.metadata.enabled', controls:[]},
 ];
 let P = null, cfg = null, poll = null, saveT = null, prevT = null, prevSeq = 0, prevUrl = null, saving = Promise.resolve(), cur = 1;
 
@@ -326,9 +348,10 @@ function setPath(o, p, v) { const ks = p.split('.'); let a = o; ks.slice(0, -1).
 
 /* ---------- build controls ---------- */
 function control(f) {
-  const row = el('div', {class: 'ctl' + (f.type === 'check' ? ' check' : f.type === 'select' ? ' sel' : f.type === 'font' || f.type === 'color' ? ' col' : '')}, el('span', {class:'lbl'}, f.label));
+  const row = el('div', {class: 'ctl' + (f.type === 'check' ? ' check' : f.type === 'select' ? ' sel' : f.type === 'font' || f.type === 'color' || f.type === 'text' ? ' col' : '')}, el('span', {class:'lbl'}, f.label));
   let inp;
   if (f.type === 'font') inp = el('input', {type:'text', list:'fonts'});
+  else if (f.type === 'text') inp = el('input', {type:'text', placeholder:f.ph || ''});
   else if (f.type === 'range') inp = el('input', {type:'range', min:f.min, max:f.max, step:f.step});
   else if (f.type === 'check') inp = el('input', {type:'checkbox'});
   else if (f.type === 'select') { inp = el('select'); f.opts.forEach(([v, t]) => inp.append(el('option', {value:v}, t))); }
@@ -472,7 +495,7 @@ async function loadPreview() {
   const seq = ++prevSeq, s = readSettings(), img = $('#preview');
   img.classList.add('busy');
   try {
-    const r = await jpost(`/api/projects/${P.id}/preview`, {style: s.style, format: s.format, crop_x: s.crop_x, hook: s.effects.hook, layout: s.layout});
+    const r = await jpost(`/api/projects/${P.id}/preview`, {style: s.style, format: s.format, crop_x: s.crop_x, hook: s.effects.hook, layout: s.layout, series: s.series});
     const blob = await r.blob();
     if (seq !== prevSeq) return;
     if (prevUrl) URL.revokeObjectURL(prevUrl);
@@ -514,7 +537,7 @@ function openProject(data) {
   const s = P.source;
   $('#curName').textContent = P.name;
   $('#curInfo').textContent = `${s.original_name || ''} - ${s.width}x${s.height}, ${mmss(s.duration)} - folder: projects/${P.id}/`;
-  $('#folderNote').textContent = `Every step is saved in projects/${P.id}/ (01_source ... 06_shorts). Resume any time with its project.json.`;
+  $('#folderNote').textContent = `Every step is saved in projects/${P.id}/ (01_source ... 06_shorts, 07_reels). Resume any time with its project.json.`;
   fillControls(); render();
   const allDone = Object.values(P.steps).every(x => x.status === 'done');
   goStep(P.running || allDone || P.shorts.length ? 5 : 2);
@@ -606,25 +629,36 @@ function renderShorts() {
       const acts = el('div', {class:'acts'},
         el('a', {href:`${base}/06_shorts/short_${n}.mp4`, download:`short_${n}.mp4`}, 'Download'),
         el('a', {href:`${base}/05_subtitles/short_${n}.srt`, download:`short_${n}.srt`}, 'Subtitles'));
-      const mine = (P.settings.custom_hashtags || '').split(/[\s,;]+/).map(t => t.replace(/[^\w]/g, '')).filter(Boolean).map(t => '#' + t);
-      const all = [...mine]; (s.hashtags || []).map(t => t.startsWith('#') ? t : '#' + t).forEach(t => { if (!all.some(a => a.toLowerCase() === t.toLowerCase())) all.push(t); });
-      const tags = all.join(' ');
-      [['Copy title', s.title], ['Copy description', s.description], ['Copy hashtags', tags]].forEach(([l, t]) => {
+      [['Copy title', s.yt_title || s.title], ['Copy description', s.yt_description || s.description], ['Copy pinned comment', s.question]].forEach(([l, t]) => {
         if (t) { const c = el('button', {}, l); c.onclick = () => copyText(t, c); acts.append(c); }
       });
-      if (s.tiktok && P.steps.export && P.steps.export.status === 'done' && P.settings.effects.tiktok.enabled) {
-        acts.append(el('a', {href:`${base}/07_tiktok/${s.tiktok}`, download:s.tiktok}, 'TikTok video'));
-        const c = el('button', {}, 'Copy TikTok caption'); c.onclick = () => copyText(s.tiktok_text || s.title, c); acts.append(c);
+      if (s.reels && P.steps.export && P.steps.export.status === 'done' && P.settings.effects.reels.enabled) {
+        acts.append(el('a', {href:`${base}/07_reels/${s.reels}`, download:s.reels}, 'Reels video'));
+        const c = el('button', {}, 'Copy Reels caption'); c.onclick = () => copyText(s.reels_text || s.title, c); acts.append(c);
       }
       card.append(acts);
     }
     if (s.description) card.append(el('div', {class:'why'}, s.description));
     else card.append(el('div', {class:'why'}, s.reason || ''));
+    if (s.render === 'done') {
+      const url = el('input', {type:'text', placeholder:'YouTube link of this short', value:s.yt_url || ''});
+      url.style.cssText = 'width:100%;margin-top:6px;font-size:12px;padding:6px 8px';
+      const b = el('button', {}, s.discord_posted ? 'Posted to Discord - post again' : 'Post to Discord');
+      b.style.cssText = 'font-size:12px;padding:5px 10px;margin-top:6px';
+      b.onclick = () => postDiscord(s.index, url.value.trim(), b);
+      card.append(url, b);
+    }
     const badges = el('div', {class:'badges'});
     for (const k of ['cut', 'subtitles', 'render']) badges.append(el('span', {class: s[k]}, `${k}: ${s[k]}`));
     card.append(badges);
     box.append(card);
   }
+}
+
+async function postDiscord(index, url, btn) {
+  btn.disabled = true;
+  try { const r = await jpost(`/api/projects/${P.id}/discord`, {index, url}); P = {...P, ...r.project}; toast('Posted to Discord'); renderShorts(); }
+  catch (e) { toast(e.message, true); btn.disabled = false; }
 }
 
 /* ---------- wiring ---------- */
@@ -643,7 +677,8 @@ async function init() {
   $('#btnStart').onclick = start;
   $('#btnCancel').onclick = cancel;
   $('#apiKey').addEventListener('change', e => { if (e.target.value.trim()) saveKey(e.target.value.trim()); });
-  try { $('#apiKey').value = (await api('/api/prefs')).api_key || ''; } catch (e) {}
+  try { const pr = await api('/api/prefs'); $('#apiKey').value = pr.api_key || ''; $('#discordHook').value = pr.discord_webhook || ''; } catch (e) {}
+  $('#discordHook').addEventListener('change', e => jpost('/api/prefs', {discord_webhook: e.target.value.trim()}).then(() => toast(e.target.value.trim() ? 'Discord webhook saved' : 'Discord webhook removed')).catch(er => toast(er.message, true)));
   await loadList();
   goStep(1);
 }
