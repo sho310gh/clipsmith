@@ -28,7 +28,7 @@ its strongest line, keeps it short, cuts dead air and makes the ending flow back
 - **Series tag and title format** (e.g. `WYRD EP8 #3`), optional "FULL EPISODE" end text.
 - **Instagram/Facebook Reels export** replaces the TikTok export.
 
-All changes: [releases](https://github.com/sho310gh/clipsmith/releases).
+All changes: [CHANGELOG.md](CHANGELOG.md) and [releases](https://github.com/sho310gh/clipsmith/releases).
 
 ## What it does
 
