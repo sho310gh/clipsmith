@@ -19,6 +19,7 @@ from pipeline.project import (DEFAULT_SETTINGS, DEFAULTS_VERSION, FONTS_DIR, MET
 from pipeline.subtitles import effective_style, overlays_for
 from pipeline.runner import run_pipeline
 
+VERSION = "0.6.0"
 ROOT = Path(__file__).resolve().parent
 app = Flask(__name__, static_folder=None)
 
@@ -98,7 +99,7 @@ def font_families():
 
 @app.get("/api/config")
 def config():
-    return jsonify({"defaults": DEFAULT_SETTINGS, "steps": STEPS, "fonts": font_families()})
+    return jsonify({"defaults": DEFAULT_SETTINGS, "steps": STEPS, "fonts": font_families(), "version": VERSION})
 
 
 @app.get("/api/prefs")
@@ -326,5 +327,5 @@ def presets_delete(name):
 if __name__ == "__main__":
     PROJECTS_DIR.mkdir(exist_ok=True)
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 5000
-    print(f"ClipSmith running at http://127.0.0.1:{port}")
+    print(f"ClipSmith {VERSION} running at http://127.0.0.1:{port}")
     app.run(host="127.0.0.1", port=port, threaded=True)

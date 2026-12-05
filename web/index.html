@@ -115,7 +115,7 @@ aside{position:sticky;top:78px;align-self:start}
 <header>
   <div class="logo">
     <svg viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffc15e"/><stop offset="1" stop-color="#ff6a1f"/></linearGradient></defs><path d="M16 2l3.5 10.5L30 16l-10.5 3.5L16 30l-3.5-10.5L2 16l10.5-3.5z" fill="url(#g)"/></svg>
-    ClipSmith <small>long video &rarr; viral shorts</small>
+    ClipSmith <small>long video &rarr; viral shorts <span id="ver"></span></small>
   </div>
   <div id="hdrProject" class="hidden"><span><b id="hdrName"></b></span><button class="ghost" id="btnClose">Close project</button></div>
 </header>
@@ -664,6 +664,7 @@ async function postDiscord(index, url, btn) {
 /* ---------- wiring ---------- */
 async function init() {
   cfg = await api('/api/config');
+  if (cfg.version) $('#ver').textContent = '\u00b7 v' + cfg.version;
   buildUi();
   initCamDrag(); await loadPresets();
   $('#presetSel').onchange = e => { applyPreset(e.target.value); $('#presetDel').disabled = !e.target.value.startsWith('user:'); };

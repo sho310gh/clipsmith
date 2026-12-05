@@ -1,5 +1,10 @@
 # ClipSmith
 
+[![Latest release](https://img.shields.io/github/v/release/sho310gh/clipsmith)](https://github.com/sho310gh/clipsmith/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+
 **Turn a long Minecraft video into ready-to-upload YouTube Shorts, automatically.**
 
 ClipSmith runs in your browser on your own computer. You give it a long video, an AI (Google Gemini) picks the most
@@ -12,6 +17,18 @@ how much of a Short they watch (and whether it loops) decides how far it is push
 its strongest line, keeps it short, cuts dead air and makes the ending flow back into the start.
 
 ![Shorts settings](docs/screenshots/1-shorts.jpg)
+
+## What's new in v0.6
+
+- **Built for YouTube Shorts retention:** every Short starts on frame 1 (no fade) with the hook already on screen, starts
+  on its strongest line, and is 15-40 s by default.
+- **Seamless loop:** the end blends into the first frame, picture and sound.
+- **Grow your channel and Discord:** episode and Discord links in every description, a *Related video* reminder, an
+  AI-written pinned-comment question and a **Post to Discord** button.
+- **Series tag and title format** (e.g. `WYRD EP8 #3`), optional "FULL EPISODE" end text.
+- **Instagram/Facebook Reels export** replaces the TikTok export.
+
+All changes: [releases](https://github.com/sho310gh/clipsmith/releases).
 
 ## What it does
 
@@ -89,7 +106,8 @@ Good to know:
 
 ## Install and run
 
-Get the code: `git clone https://github.com/sho310gh/clipsmith.git`, or download the ZIP from GitHub and unzip it.
+Get the code: download the ZIP of the [latest release](https://github.com/sho310gh/clipsmith/releases/latest) and unzip it,
+or `git clone https://github.com/sho310gh/clipsmith.git` (update later with `git pull`).
 
 **Install ffmpeg first** and check that `ffmpeg -version` works in a new terminal:
 
