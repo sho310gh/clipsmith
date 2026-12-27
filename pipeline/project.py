@@ -39,7 +39,7 @@ DEFAULT_STYLE = {
     "shadow": 4,
     "shadow_color": "#000000",
     "shadow_opacity": 70,
-    "y_percent": 68,
+    "y_percent": 61,           # inside the Shorts safe zone (15-65 %): below it YouTube draws title + buttons
     "emphasis": True,           # AI keywords get their own colour + size
     "emphasis_color": "#39FF14",
     "emphasis_scale": 118,
@@ -49,8 +49,8 @@ DEFAULT_SETTINGS = {
     "count": 10,
     "min_len": 15,
     "max_len": 40,
-    "format": "fit",          # "fit" (blurred zoomed bg) or "fill" (height filled)
-    "crop_x": 50,             # fill only: horizontal crop position 0-100
+    "format": "fit",          # "fit" (blurred bg), "square" (bigger 1:1 gameplay on blurred bg) or "fill"
+    "crop_x": 50,             # square/fill: horizontal crop position 0-100
     "whisper_model": "small",
     "language": "auto",
     "gemini_model": "",
@@ -59,21 +59,23 @@ DEFAULT_SETTINGS = {
     "episode_url": "",        # full episode on YouTube: linked in every description (+ Related Video reminder)
     "discord_url": "",        # Discord invite link added to every description
     "title_format": "{title}",  # tokens: {title} {series} {n}
-    "series": {"enabled": False, "name": "", "size": 40},  # small "WYRD EP8 #3" tag at the top of every short
+    # small "WYRD EP8 #3" tag at the top of every short; "start" = number of the first short of this project
+    "series": {"enabled": False, "name": "", "size": 40, "start": 1},
     "style": DEFAULT_STYLE,
     "layout": {"mode": "single", "split_ratio": 62,   # split: gameplay on top (62 %), facecam below
                "cam": {"x": 0.68, "y": 0.58, "w": 0.30, "h": 0.40}},  # facecam box in the source (0-1)
     "effects": {
         "intro": {"enabled": True, "style": "zoom", "duration": 0.5, "whoosh": True, "whoosh_volume": 55},
-        "hook": {"enabled": True, "duration": 2.5, "size": 96, "color": "#FFD400", "y_percent": 20},
+        "hook": {"enabled": True, "duration": 2.5, "size": 96, "color": "#FFD400", "y_percent": 24},
         "zoom": {"enabled": True, "strength": 10, "max_per_short": 3, "sfx": True},
         "loop": {"enabled": True, "blend": 0.35},   # last moment blends into the first frame
         "audio": {"normalize": True},
-        "trim": {"enabled": True, "min_pause": 0.5},
+        "trim": {"enabled": True, "min_pause": 0.7},
         "metadata": {"enabled": True},
         "teaser": {"enabled": True, "duration": 2.5, "min_short": 30},  # only shorts at least min_short s long
         "cta": {"enabled": False, "text": "FULL EPISODE \u2193", "duration": 2.0, "size": 64,
-                "color": "#FFFFFF", "y_percent": 80},
+                "color": "#FFFFFF", "y_percent": 24},
+        "cover": {"enabled": True, "text": True, "size": 150},
         "reels": {"enabled": False},
     },
 }
@@ -104,6 +106,7 @@ SETTING_STEP = {
     "effects.trim": "cut",
     "effects.teaser": "cut",
     "effects.cta": "subtitles",
+    "effects.cover": "export",
     "effects.reels": "export",
     "effects.metadata": None,
 }
@@ -112,7 +115,10 @@ SETTING_STEP = {
 META_KEYS = ("custom_hashtags", "episode_url", "discord_url", "title_format", "series", "effects.metadata")
 
 # v2 defaults (shorter shorts, instant intro, loop, trim, teaser) replace last-used values saved by v1.
-DEFAULTS_VERSION = 2
+# v3 moves texts into the Shorts safe zone: a saved value is replaced only if it is still the old default.
+DEFAULTS_VERSION = 3
+V2_VALUES = ((("style", "y_percent"), 68), (("effects", "hook", "y_percent"), 20),
+             (("effects", "cta", "y_percent"), 80), (("effects", "trim", "min_pause"), 0.5))
 V1_KEYS = (("min_len",), ("max_len",), ("effects", "intro"), ("effects", "loop"), ("effects", "trim"),
            ("effects", "teaser"))
 
@@ -188,6 +194,15 @@ def custom_tags(text):
     return out[:15]
 
 
+def short_number(settings, s):
+    """Number shown to viewers: counts on from the series start, so numbering can continue across episodes."""
+    try:
+        start = max(1, int((settings.get("series") or {}).get("start") or 1))
+    except (TypeError, ValueError):
+        start = 1
+    return start + int(s.get("index", 1)) - 1
+
+
 def format_title(settings, s):
     """Upload title from the title format, e.g. "{title} | {series} #{n}"."""
     ser = (settings.get("series") or {}).get("name", "").strip()
@@ -195,7 +210,7 @@ def format_title(settings, s):
     if not ser:  # no series name: drop the parts of the format that use it
         fmt = " | ".join(part for part in fmt.split("|") if "{series}" not in part) or "{title}"
     out = fmt.replace("{title}", s.get("title", "")) \
-        .replace("{series}", ser).replace("{n}", str(s.get("index", "")))
+        .replace("{series}", ser).replace("{n}", str(short_number(settings, s)))
     out = re.sub(r"\s{2,}", " ", out).strip(" |-")
     return out[:100] or s.get("title", "")
 
@@ -235,18 +250,70 @@ def safe_replace(src, dst):
     os.remove(src)
 
 
+def projects_dir():
+    """Where new projects are created: the folder chosen in the app, else ./projects."""
+    custom = (load_prefs().get("projects_dir") or "").strip()
+    return Path(custom) if custom else PROJECTS_DIR
+
+
+def project_folder(pid):
+    """Folder of an existing project (chosen folder first, then ./projects). None if there is none."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", str(pid)):
+        return None
+    for root in (projects_dir(), PROJECTS_DIR):
+        if (root / pid / "project.json").is_file():
+            return root / pid
+    return None
+
+
+def series_base(name):
+    """"WYRD EP8" -> "wyrd": the part that stays the same from episode to episode."""
+    return re.sub(r"[\s#-]*(ep(isode)?|e|part|s\d+e)?[\s.#-]*\d+$", "", (name or "").strip().lower()).strip()
+
+
+def next_number(name, exclude=None):
+    """First free short number of a series, looking at all other projects with the same series name."""
+    base, last = series_base(name), 0
+    for d in _project_folders():
+        try:
+            data = json.loads((d / "project.json").read_text(encoding="utf-8"))
+            st = data["settings"]
+            if data["id"] == exclude or not base or series_base(st["series"]["name"]) != base:
+                continue
+            last = max([last] + [short_number(st, s) for s in data.get("shorts", [])])
+        except Exception:
+            continue
+    return last + 1
+
+
+def _project_folders():
+    out, seen = [], set()
+    for root in (projects_dir(), PROJECTS_DIR):
+        if root.is_dir():
+            for d in sorted(root.iterdir()):
+                if d.name not in seen and (d / "project.json").is_file():
+                    seen.add(d.name)
+                    out.append(d)
+    return out
+
+
+PROGRESS_SAVE_EVERY = 10  # seconds between writes that only carry progress (keeps Google Drive & co. calm)
+
+
 class Project:
     def __init__(self, folder):
         self.dir = Path(folder)
         self.lock = threading.RLock()
         self.data = {}
+        self._saved = 0.0
 
     # ---- creation / loading -------------------------------------------
     @classmethod
     def create(cls, name, settings=None):
-        PROJECTS_DIR.mkdir(exist_ok=True)
+        root = projects_dir()
+        root.mkdir(parents=True, exist_ok=True)
         pid = f"{slug(name)}-{uuid.uuid4().hex[:6]}"
-        p = cls(PROJECTS_DIR / pid)
+        p = cls(root / pid)
         p.dir.mkdir(parents=True)
         merged = deepcopy(DEFAULT_SETTINGS)
         merge_settings(merged, last_used_settings())  # start from last-used settings
@@ -262,21 +329,23 @@ class Project:
             "source": {},
             "steps": {s: {"status": "pending", "message": "", "progress": 0} for s in STEPS},
             "shorts": [],
+            "spares": [],
         }
         p.save()
         return p
 
     @classmethod
     def open(cls, pid):
-        folder = PROJECTS_DIR / pid
+        folder = project_folder(pid)
+        if folder is None:
+            raise FileNotFoundError(f"No project '{pid}'")
         f = folder / "project.json"
-        if not f.is_file():
-            raise FileNotFoundError(f"No project '{pid}' in {PROJECTS_DIR}")
         p = cls(folder)
         p.data = json.loads(f.read_text(encoding="utf-8"))
         base = deepcopy(DEFAULT_SETTINGS)  # older projects get defaults for newer settings
         merge_settings(base, p.data.get("settings", {}))
         p.data["settings"] = base
+        p.data.setdefault("spares", [])
         for st in STEPS:  # projects made before a step existed
             p.data["steps"].setdefault(st, {"status": "pending", "message": "", "progress": 0})
         return p
@@ -299,6 +368,7 @@ class Project:
             tmp = self.dir / "project.json.tmp"
             tmp.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
             safe_replace(tmp, self.dir / "project.json")
+            self._saved = time.monotonic()
 
     # ---- helpers -------------------------------------------------------
     @property
@@ -328,12 +398,15 @@ class Project:
     def set_step(self, step, status, message=None, progress=None):
         with self.lock:
             info = self.data["steps"][step]
+            changed = info["status"] != status
             info["status"] = status
             if message is not None:
                 info["message"] = message
             if progress is not None:
                 info["progress"] = round(float(progress), 3)
-            self.save()
+            # the app reads progress from memory; the file only matters for resuming
+            if changed or time.monotonic() - self._saved > PROGRESS_SAVE_EVERY:
+                self.save()
 
     def set_short(self, index, **fields):
         with self.lock:
@@ -355,6 +428,8 @@ class Project:
                     shutil.rmtree(d, ignore_errors=True)
             if STEPS.index(step) <= STEPS.index("analyze"):
                 self.data["shorts"] = []
+                self.data["spares"] = []
+                self.data.pop("more", None)
             else:
                 reset = {"cut": ("cut", "subtitles", "render"),
                          "subtitles": ("subtitles", "render"),
@@ -390,13 +465,22 @@ def last_used_settings():
     """Last-used settings for new projects; values saved under older defaults are dropped for the new ones."""
     prefs = load_prefs()
     st = deepcopy(prefs.get("settings") or {})
-    if prefs.get("defaults_version", 1) < DEFAULTS_VERSION:
+    if prefs.get("defaults_version", 1) < 2:
         for path in V1_KEYS:
             d = st
             for k in path[:-1]:
                 d = d.get(k) if isinstance(d, dict) else None
             if isinstance(d, dict):
                 d.pop(path[-1], None)
+    if prefs.get("defaults_version", 1) < 3:
+        for path, old in V2_VALUES:
+            d = st
+            for k in path[:-1]:
+                d = d.get(k) if isinstance(d, dict) else None
+            if isinstance(d, dict) and d.get(path[-1]) == old:
+                d.pop(path[-1])
+    if isinstance(st.get("series"), dict):
+        st["series"].pop("start", None)  # belongs to one project
     return st
 
 
@@ -410,15 +494,11 @@ def save_prefs(**fields):
 
 def list_projects():
     out = []
-    if not PROJECTS_DIR.is_dir():
-        return out
-    for d in sorted(PROJECTS_DIR.iterdir()):
-        f = d / "project.json"
-        if f.is_file():
-            try:
-                data = json.loads(f.read_text(encoding="utf-8"))
-                out.append({"id": data["id"], "name": data["name"], "state": data["state"],
-                            "updated": data.get("updated", ""), "shorts": len(data.get("shorts", []))})
-            except Exception:
-                pass
+    for d in _project_folders():
+        try:
+            data = json.loads((d / "project.json").read_text(encoding="utf-8"))
+            out.append({"id": data["id"], "name": data["name"], "state": data["state"],
+                        "updated": data.get("updated", ""), "shorts": len(data.get("shorts", []))})
+        except Exception:
+            pass
     return out

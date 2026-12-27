@@ -5,11 +5,12 @@ import tempfile
 from pathlib import Path
 
 from . import edit, sfx
+from .transcribe import load as load_transcript
 from .project import FONTS_DIR, safe_replace, short_name
-from .subtitles import build_ass, effective_style, sample_words
+from .subtitles import build_ass, effective_style, in_range, sample_words, source_words
 
 W, H = 1080, 1920
-CODEC_V = ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
+PRE = 1.0  # seconds of sound before the first frame, kept for the seamless loop
 
 
 def ass_filter(ass_name):
@@ -39,11 +40,16 @@ def build_filter(fmt, crop_x, post, layout=None, out="v"):
         cx = max(0, min(100, float(crop_x))) / 100
         return (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,"
                 f"crop={W}:{H}:(iw-{W})*{cx}:(ih-{H})/2,setsar=1[v0];[v0]{post}[{out}]")
+    if fmt == "square":  # 1:1 gameplay (56 % of the height instead of 32 %) on the same blurred background
+        cx = max(0, min(100, float(crop_x))) / 100
+        fg = f"scale={W}:{W}:force_original_aspect_ratio=increase,crop={W}:{W}:(iw-{W})*{cx}:(ih-{W})/2"
+    else:
+        fg = f"scale={W}:-2"
     # fit: sharp video at full width on top of a zoomed, blurred copy of itself
     return (f"[0:v]split=2[a][b];"
             f"[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=6,"
             f"scale={W}:{H},eq=brightness=-0.08[bg];"
-            f"[b]scale={W}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v0];[v0]{post}[{out}]")
+            f"[b]{fg}[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v0];[v0]{post}[{out}]")
 
 
 # ---------------------------------------------------------------- cut
@@ -77,42 +83,49 @@ def run_cut(ctx):
     has_audio = p.data["source"].get("has_audio", True)
     shorts = p.data["shorts"]
     total = len(shorts)
+    tr = load_transcript(p)
     for n, s in enumerate(shorts):
         ctx.check()
         name = short_name(s["index"])
         out = out_dir / f"{name}.mp4"
         dur = s["end"] - s["start"]
-        if out.is_file() and s.get("plan"):
-            p.set_short(s["index"], cut="done")
+        ready = out.is_file() and s.get("cut") == "done"
+        if ready and s.get("plan"):
             continue
         p.set_step("cut", "running", f"Analyzing {n + 1}/{total}", n / total)
-        if out.is_file():  # clip from an older version: untrimmed
+        rms = edit.rms_windows(src, s["start"], dur) if has_audio else None
+        if ready:  # clip from an older version: untrimmed
             segs = [(0.0, round(dur, 3))]
         elif fx["trim"]["enabled"] and has_audio:
-            segs = edit.keep_segments(edit.detect_silences(src, s["start"], dur, fx["trim"]["min_pause"]), dur)
+            words = in_range(source_words(p, tr, s), s["start"], s["end"])
+            pause = float(fx["trim"]["min_pause"])
+            if len(words) > 1 and rms is not None:
+                quiet = edit.speech_pauses(rms, words, dur, pause)
+            else:
+                quiet = edit.detect_silences(src, s["start"], dur, pause)
+            segs = edit.keep_segments(quiet, dur)
         else:
             segs = [(0.0, round(dur, 3))]
         out_dur = round(sum(b - a for a, b in segs), 3)
         try:
-            zooms = edit.zoom_moments(src, s["start"], dur, s.get("peaks"), segs)
+            zooms = edit.zoom_moments(src, s["start"], dur, s.get("peaks"), segs, rms=rms)
         except Exception:
             zooms = []
         plan = {"segments": segs, "out_dur": out_dur, "zooms": zooms}
-        tz = pick_teaser(s, fx["teaser"]) if fx["teaser"]["enabled"] and not out.is_file() else None
+        tz = pick_teaser(s, fx["teaser"]) if fx["teaser"]["enabled"] and not ready else None
         if tz:  # cold open: a replay of the best moment goes in front, everything else moves back
             plan["teaser"] = tz
             plan["zooms"] = [[round(t + tz["dur"], 2), sc] for t, sc in zooms]
             plan["out_dur"] = out_dur = round(out_dur + tz["dur"], 3)
         p.set_short(s["index"], plan=plan)
-        if out.is_file():
-            p.set_short(s["index"], cut="done")
+        if ready:
             continue
 
         tmp = out_dir / f"{name}.part.mp4"
         pre = ["-ss", f"{s['start']:.3f}", "-t", f"{dur:.3f}", "-i", src]
         all_segs = ([(tz["a"], tz["b"])] if tz else []) + [tuple(x) for x in segs]
         if len(all_segs) == 1 and all_segs[0][0] == 0 and abs(all_segs[0][1] - dur) < 0.01:
-            args = pre + CODEC_V + ["-crf", "16"]
+            args = pre
         else:  # concatenate the kept parts (teaser first)
             segs = all_segs
             parts, labels = [], ""
@@ -122,18 +135,33 @@ def run_cut(ctx):
                     parts.append(f"[0:a]atrim=start={a}:end={b},asetpts=PTS-STARTPTS[a{i}]")
                 labels += f"[v{i}]" + (f"[a{i}]" if has_audio else "")
             parts.append(f"{labels}concat=n={len(segs)}:v=1:a={1 if has_audio else 0}[v]" + ("[a]" if has_audio else ""))
-            args = pre + ["-filter_complex", ";".join(parts), "-map", "[v]"] + (["-map", "[a]"] if has_audio else []) \
-                + CODEC_V + ["-crf", "16"]
-        ctx.ffmpeg(args + ["-c:a", "aac", "-b:a", "192k", str(tmp)], duration=out_dur,
+            args = pre + ["-filter_complex", ";".join(parts), "-map", "[v]"] + (["-map", "[a]"] if has_audio else [])
+        ctx.encode(args, 16, ["-c:a", "aac", "-b:a", "192k", str(tmp)], duration=out_dur,
                    on_progress=lambda f, i=n: p.set_step("cut", "running", f"Cutting {i + 1}/{total}", (i + f) / total))
+        if has_audio:
+            cut_preroll(ctx, src, s["start"] + all_segs[0][0], out_dir / f"{name}.pre.wav")
         safe_replace(tmp, out)
         p.set_short(s["index"], cut="done")
         p.set_step("cut", "running", f"Cutting {n + 1}/{total}", (n + 1) / total)
 
 
+def cut_preroll(ctx, src, first, out):
+    """The PRE seconds of sound right before the first frame. The loop fades into them, so the replay continues
+    where they end instead of saying the first word twice. Padded with silence at the start of the video."""
+    a = max(0.0, first - PRE)
+    have = first - a
+    if have < 0.05:
+        ctx.ffmpeg(["-f", "lavfi", "-t", str(PRE), "-i", "anullsrc=r=48000:cl=stereo", str(out)])
+        return
+    pad = int(round((PRE - have) * 1000))
+    ctx.ffmpeg(["-ss", f"{a:.3f}", "-t", f"{have:.3f}", "-i", src, "-vn",
+                "-af", f"aresample=48000,aformat=channel_layouts=stereo,adelay={pad}|{pad},apad=whole_dur={PRE}",
+                "-t", str(PRE), str(out)])
+
+
 # ---------------------------------------------------------------- render
-def build_render(settings, plan, ass_name, has_audio):
-    """Return (extra input files, filter_complex string) for one short."""
+def build_render(settings, plan, ass_name, has_audio, preroll=None):
+    """`preroll`: wav from cut_preroll (None for clips cut by older versions: the loop then only fades out). Return (extra input files, filter_complex string) for one short."""
     fx = settings["effects"]
     D = float(plan["out_dur"])
     intro, zoom, loop = fx["intro"], fx["zoom"], fx["loop"]
@@ -177,9 +205,15 @@ def build_render(settings, plan, ass_name, has_audio):
     if has_audio:
         chain = (["loudnorm=I=-14:TP=-1.5:LRA=11"] if fx["audio"]["normalize"] else []) + \
                 ["aresample=48000", "aformat=channel_layouts=stereo"]
-        if L >= 0.1:  # keep the first moment of clean audio for the loop cross-fade
-            parts, mix, idx = [f"[0:a]{','.join(chain)},asplit=2[m][mh]",
-                               f"[mh]atrim=0:{L:.3f},asetpts=PTS-STARTPTS[head]"], ["[m]"], 1
+        head = L >= 0.1 and preroll
+        if head:  # put the pre-roll in front, level both together, then split them again
+            inputs.append(preroll)
+            fmt = "aresample=48000,aformat=channel_layouts=stereo"
+            parts = [f"[1:a]{fmt},atrim=0:{PRE},asetpts=PTS-STARTPTS[pr];[0:a]{fmt}[c0];"
+                     f"[pr][c0]concat=n=2:v=0:a=1,{','.join(chain)},asplit=2[x1][x2]",
+                     f"[x1]atrim={PRE - L:.3f}:{PRE},asetpts=PTS-STARTPTS[head]",
+                     f"[x2]atrim=start={PRE},asetpts=PTS-STARTPTS[m]"]
+            mix, idx = ["[m]"], 2
         else:
             parts, mix, idx = [f"[0:a]{','.join(chain)}[m]"], ["[m]"], 1
         norm = "aresample=48000,aformat=channel_layouts=stereo"
@@ -208,7 +242,9 @@ def build_render(settings, plan, ass_name, has_audio):
             parts.append(f"{''.join(mix)}amix=inputs={len(mix)}:duration=first:normalize=0[a0]")
         else:
             parts.append("[m]anull[a0]")
-        if L >= 0.1:  # the end blends into the start of the audio, matching the picture
+        if L >= 0.1 and not head:
+            parts.append(f"[a0]afade=t=out:st={D - L:.3f}:d={L:.3f}[a]")
+        elif head:  # the end blends into the sound just before the first frame, so the replay carries on from it
             ms = int(round((D - L) * 1000))
             parts.append(f"[a0]atrim=0:{D:.3f},afade=t=out:st={D - L:.3f}:d={L:.3f}[a1];"
                          f"[head]afade=t=in:st=0:d={L:.3f},adelay={ms}|{ms}[a2];"
@@ -227,15 +263,15 @@ def render_short(ctx, p, s, ass_name, out, step, n, total):
     tmp = out.with_name(f"{name}.part.mp4")
     dur = s["end"] - s["start"]
     plan = s.get("plan") or {"segments": [[0, dur]], "out_dur": dur, "zooms": []}
-    inputs, graph = build_render(p.settings, plan, ass_name, has_audio)
+    pre = cut_dir / f"{name}.pre.wav"
+    inputs, graph = build_render(p.settings, plan, ass_name, has_audio, pre if pre.is_file() else None)
     args = ["-i", str((cut_dir / f"{name}.mp4").resolve())]
     for f in inputs:
         args += ["-i", str(Path(f).resolve())]
-    args += ["-filter_complex", graph, "-map", "[v]"] + (["-map", "[a]"] if has_audio else []) + \
-        CODEC_V + ["-crf", "18", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp.resolve())]
-    label = "Rendering"
-    ctx.ffmpeg(args, duration=plan["out_dur"], cwd=str(sub_dir),
-               on_progress=lambda f: p.set_step(step, "running", f"{label} {n + 1}/{total}", (n + f) / total))
+    args += ["-filter_complex", graph, "-map", "[v]"] + (["-map", "[a]"] if has_audio else [])
+    ctx.encode(args, 18, ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp.resolve())],
+               duration=plan["out_dur"], cwd=str(sub_dir),
+               on_progress=lambda f: p.set_step(step, "running", f"Rendering {n + 1}/{total}", (n + f) / total))
     safe_replace(tmp, out)
 
 
@@ -247,8 +283,7 @@ def run_render(ctx):
     for n, s in enumerate(shorts):
         name = short_name(s["index"])
         out = out_dir / f"{name}.mp4"
-        if out.is_file():
-            p.set_short(s["index"], render="done")
+        if out.is_file() and s.get("render") == "done":
             continue
         render_short(ctx, p, s, f"{name}.ass", out, "render", n, total)
         p.set_short(s["index"], render="done")

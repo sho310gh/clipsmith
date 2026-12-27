@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.7.0 (2026-12-27)
+
+Fix a weak Short instead of living with it: every Short can now be edited, swapped or extended with more moments.
+
+## New
+- **Short editor:** change start, end, title, hook, captions, description, question and cover frame of one Short. Only that Short is rendered again.
+- **Three title + hook options** per Short from Gemini, one click to use.
+- **Spare moments:** good moments that did not make the cut are kept. Add one or swap it with a weak Short.
+- **Find more moments:** asks Gemini again and skips everything already used. Finished Shorts are never touched.
+- **Loudness marks:** shouting and loud moments are measured locally and marked in the transcript for Gemini. No audio or video is uploaded.
+- **Square + blurred format:** gameplay fills 56% of the height instead of 32%.
+- **Cover image** per Short (best frame + hook), saved as `short_XX_cover.jpg`.
+- **Series numbers across episodes:** set the first number or press *Continue from my last project*.
+- **Safe zone view** in the preview, and a **projects folder** you can choose.
+- **NVIDIA encoding** when available, with automatic fallback to the processor.
+- **Post to Discord** can send only the question, for servers where a bot already announces uploads.
+- Automated tests.
+
+## Changed
+- Text positions moved into the area YouTube leaves free: captions 61%, hook and end text 24%, series tag 16.5%. Positions you chose yourself are kept.
+- Silence trimming: default pause is now 0.7 s and never removes more than 40% of a clip.
+
+## Fixed
+- Seamless loop repeated the first syllable on replay. The end now blends into the sound right before the start.
+- Trim silences did nothing when game sound or music was in the background.
+- `project.json` was rewritten at every progress update, which kept cloud sync clients busy.
+- `run.bat` and `run.sh` now install new requirements after an update.
+- The app refuses requests from other websites.
+
+## Upgrade
+Run `git pull` (or download the ZIP below), then start ClipSmith as usual. The first start checks the requirements again, which can take a few minutes. Existing projects keep their settings. The loop fix needs a new cut, so it applies to new projects and to Shorts whose start or end you change.
+
 ## v0.6.0 (2026-12-05)
 
 YouTube-first update: built around how Shorts are ranked (swipe-away in the first seconds, watch percentage, loops), plus tools to turn viewers into subscribers and Discord members. TikTok support is removed.

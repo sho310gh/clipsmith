@@ -6,20 +6,21 @@ import sys
 import threading
 from pathlib import Path
 
-from flask import Flask, Response, abort, jsonify, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
 import urllib.error
 import urllib.request
 
-from pipeline import analyze, metadata, render
-from pipeline.media import Context, probe
-from pipeline.project import (DEFAULT_SETTINGS, DEFAULTS_VERSION, FONTS_DIR, META_KEYS, PROJECTS_DIR,
-                              SETTING_STEP, STEPS, STEP_DIRS, Project, delete_preset, list_projects, load_presets,
-                              load_prefs, merge_settings, save_preset, save_prefs, setting_diffs)
+from pipeline import analyze, editor, metadata, render
+from pipeline.media import Context, gpu_available, probe
+from pipeline.project import (DEFAULT_SETTINGS, DEFAULTS_VERSION, FONTS_DIR, META_KEYS, SETTING_STEP, STEPS,
+                              STEP_DIRS, Project, delete_preset, list_projects, load_presets, load_prefs,
+                              merge_settings, next_number, project_folder, projects_dir, save_preset, save_prefs,
+                              setting_diffs)
 from pipeline.subtitles import effective_style, overlays_for
 from pipeline.runner import run_pipeline
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 ROOT = Path(__file__).resolve().parent
 app = Flask(__name__, static_folder=None)
 
@@ -50,6 +51,15 @@ def err(msg, code=400):
     return jsonify({"error": msg}), code
 
 
+@app.before_request
+def local_only():
+    """Other websites must not reach this local app (it knows your API key): check host name and origin."""
+    host = request.host.rsplit(":", 1)[0]
+    origin = request.headers.get("Origin")
+    if host not in ("127.0.0.1", "localhost") or (origin and origin != f"http://{request.host}"):
+        return err("ClipSmith only answers to pages opened from http://127.0.0.1", 403)
+
+
 # ---- static ---------------------------------------------------------------
 @app.get("/")
 def index():
@@ -58,8 +68,16 @@ def index():
 
 @app.get("/files/<pid>/<path:rel>")
 def files(pid, rel):
-    get_project(pid)
-    return send_from_directory(PROJECTS_DIR / pid, rel, conditional=True)
+    return send_from_directory(get_project(pid).dir.resolve(), rel, conditional=True)
+
+
+@app.get("/api/projects/<pid>/source")
+def source_video(pid):
+    """The original video, for the player in the short editor."""
+    try:
+        return send_file(get_project(pid).source_path().resolve(), conditional=True)
+    except (OSError, RuntimeError):
+        return err("Source video not found", 404)
 
 
 # ---- config / fonts -------------------------------------------------------
@@ -105,7 +123,14 @@ def config():
 @app.get("/api/prefs")
 def get_prefs():
     prefs = load_prefs()
-    return jsonify({"api_key": prefs.get("api_key", ""), "discord_webhook": prefs.get("discord_webhook", "")})
+    return jsonify({"api_key": prefs.get("api_key", ""), "discord_webhook": prefs.get("discord_webhook", ""),
+                    "discord_mode": prefs.get("discord_mode", "full"), "encoder": prefs.get("encoder", "auto"),
+                    "projects_dir": prefs.get("projects_dir", ""), "projects_dir_now": str(projects_dir())})
+
+
+@app.get("/api/gpu")
+def gpu():
+    return jsonify({"available": gpu_available()})
 
 
 WEBHOOK_PREFIXES = ("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/",
@@ -124,6 +149,24 @@ def set_prefs():
         if hook and not hook.startswith(WEBHOOK_PREFIXES):
             return err("That is not a Discord webhook URL (Server Settings > Integrations > Webhooks > Copy URL)")
         fields["discord_webhook"] = hook
+    if body.get("discord_mode") in ("full", "question"):
+        fields["discord_mode"] = body["discord_mode"]
+    if body.get("encoder") in ("auto", "cpu"):
+        fields["encoder"] = body["encoder"]
+    if "projects_dir" in body:
+        folder = (body.get("projects_dir") or "").strip().strip('"')
+        if folder:
+            path = Path(folder)
+            if not path.is_absolute():
+                return err("Enter the full path of the folder, e.g. D:\\ClipSmith projects")
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+                test = path / ".clipsmith_test"
+                test.write_text("ok", encoding="utf-8")
+                test.unlink()
+            except OSError as e:
+                return err(f"Cannot write to that folder: {e}")
+        fields["projects_dir"] = folder
     save_prefs(**fields)
     return jsonify({"ok": True})
 
@@ -171,7 +214,7 @@ def create_project():
         shutil.rmtree(p.dir, ignore_errors=True)
         return err(str(e))
     _projects[p.data["id"]] = p
-    return jsonify(p.data)
+    return jsonify({**p.data, "folder": str(p.dir)})
 
 
 @app.post("/api/projects/open")
@@ -184,15 +227,15 @@ def open_project_file():
         pid = json.loads(up.read().decode("utf-8"))["id"]
     except Exception:
         return err("Not a valid project.json")
-    if not (PROJECTS_DIR / pid / "project.json").is_file():
-        return err(f"Project folder 'projects/{pid}' not found next to the tool")
-    return jsonify(get_project(pid).data)
+    if project_folder(pid) is None:
+        return err(f"Project folder '{pid}' not found in the projects folder")
+    return project_info(pid)
 
 
 @app.get("/api/projects/<pid>")
 def project_info(pid):
     p = get_project(pid)
-    return jsonify({**p.data, "running": is_running(pid)})
+    return jsonify({**p.data, "running": is_running(pid), "folder": str(p.dir)})
 
 
 @app.patch("/api/projects/<pid>/settings")
@@ -206,6 +249,8 @@ def update_settings(pid):
         merge_settings(p.settings, new)
         changed_all = setting_diffs(old, p.settings)
         changed = [k for k in changed_all if SETTING_STEP[k]]
+        if "series" in changed and not old["series"]["enabled"] and not p.settings["series"]["enabled"]:
+            changed.remove("series")  # the tag is not on screen: only titles change
         reset = None
         if changed:
             reset = min((SETTING_STEP[k] for k in changed), key=STEPS.index)
@@ -235,6 +280,66 @@ def start(pid):
     return jsonify({"ok": True})
 
 
+# ---- single shorts ----------------------------------------------------------
+@app.get("/api/projects/<pid>/shorts/<int:index>")
+def short_details(pid, index):
+    try:
+        return jsonify(editor.details(get_project(pid), index))
+    except (ValueError, OSError) as e:
+        return err(str(e), 404)
+
+
+@app.patch("/api/projects/<pid>/shorts/<int:index>")
+def short_edit(pid, index):
+    p = get_project(pid)
+    if is_running(pid):
+        return err("Project is running - cancel it first", 409)
+    try:
+        redo = editor.edit(p, index, request.json or {})
+    except (ValueError, TypeError, OSError) as e:
+        return err(str(e))
+    metadata.write(p)
+    return jsonify({"redo": redo, "project": p.data})
+
+
+@app.post("/api/projects/<pid>/spares")
+def spare_use(pid):
+    """{spare: position, index: slot to replace} - without index the spare is added as a new short."""
+    p = get_project(pid)
+    if is_running(pid):
+        return err("Project is running - cancel it first", 409)
+    body = request.json or {}
+    try:
+        index = editor.use_spare(p, body.get("spare"), body.get("index"))
+    except ValueError as e:
+        return err(str(e))
+    metadata.write(p)
+    return jsonify({"index": index, "project": p.data})
+
+
+@app.post("/api/projects/<pid>/more")
+def find_more(pid):
+    """Ask Gemini for more moments that skip everything already used, then finish them as new shorts."""
+    p = get_project(pid)
+    if is_running(pid):
+        return err("Already running", 409)
+    if not p.data["shorts"]:
+        return err("Process the project first")
+    try:
+        count = max(1, min(20, int((request.json or {}).get("count", 5))))
+    except (TypeError, ValueError):
+        return err("How many shorts?")
+    with p.lock:
+        p.data["more"] = count
+        p.set_step("analyze", "pending", "", 0)
+    return start(pid)
+
+
+@app.get("/api/next_number")
+def series_next():
+    return jsonify({"next": next_number(request.args.get("name", ""), request.args.get("exclude"))})
+
+
 @app.post("/api/projects/<pid>/cancel")
 def cancel(pid):
     w = _workers.get(pid)
@@ -251,7 +356,7 @@ def preview(pid):
     merge_settings(merged, {"style": body.get("style", {}), "format": body.get("format"), "crop_x": body.get("crop_x", 50)})
     merge_settings(merged, {"effects": {"hook": body.get("hook") or {}}, "layout": body.get("layout") or {},
                             "series": body.get("series") or {}})
-    fmt = body.get("format") if body.get("format") in ("fit", "fill") else p.settings["format"]
+    fmt = body.get("format") if body.get("format") in ("fit", "square", "fill") else p.settings["format"]
     hk = merged["effects"]["hook"]
     hook = {"text": "WAIT FOR IT", "duration": 5, "size": hk["size"], "color": hk["color"],
             "y": hk["y_percent"]} if hk["enabled"] else None
@@ -274,14 +379,16 @@ def frame(pid):
 
 @app.post("/api/projects/<pid>/discord")
 def post_discord(pid):
-    """Post one short (title, question, YouTube link) to the Discord channel of the saved webhook."""
+    """Post one short to the Discord channel of the saved webhook: title, question and YouTube link, or (mode
+    "question", for servers where a bot already announces uploads) only the question."""
     p = get_project(pid)
     body = request.json or {}
-    hook = load_prefs().get("discord_webhook", "")
+    prefs = load_prefs()
+    hook, only_question = prefs.get("discord_webhook", ""), prefs.get("discord_mode") == "question"
     if not hook:
         return err("Add your Discord webhook URL in step Shorts > Channel and links first")
     url = (body.get("url") or "").strip()
-    if not url.startswith(("https://youtube.com/", "https://www.youtube.com/", "https://youtu.be/",
+    if (url or not only_question) and not url.startswith(("https://youtube.com/", "https://www.youtube.com/", "https://youtu.be/",
                            "https://m.youtube.com/")):
         return err("Paste the YouTube link of this short first")
     s = next((x for x in p.data["shorts"] if x["index"] == body.get("index")), None)
@@ -290,7 +397,12 @@ def post_discord(pid):
     text = f"**{s.get('yt_title') or s['title']}**\n"
     if s.get("question"):
         text += f"{s['question']}\n"
-    text += url
+    if only_question:
+        if not s.get("question"):
+            return err("This short has no question yet - add one with Edit")
+        text = f"**{s['title']}**\n{s['question']}" + (f"\n<{url}>" if url else "")  # <...> = no second embed
+    else:
+        text += url
     req = urllib.request.Request(hook, data=json.dumps({"content": text[:1900]}).encode("utf-8"),
                                  headers={"Content-Type": "application/json", "User-Agent": "ClipSmith"})
     try:
@@ -299,7 +411,7 @@ def post_discord(pid):
         return err(f"Discord refused the post (HTTP {e.code}). Check the webhook URL.", 502)
     except Exception as e:
         return err(f"Could not reach Discord: {str(e)[:200]}", 502)
-    p.set_short(s["index"], yt_url=url, discord_posted=True)
+    p.set_short(s["index"], yt_url=url or s.get("yt_url", ""), discord_posted=True)
     return jsonify({"ok": True, "project": p.data})
 
 
@@ -325,7 +437,6 @@ def presets_delete(name):
 
 
 if __name__ == "__main__":
-    PROJECTS_DIR.mkdir(exist_ok=True)
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 5000
     print(f"ClipSmith {VERSION} running at http://127.0.0.1:{port}")
     app.run(host="127.0.0.1", port=port, threaded=True)

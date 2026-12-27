@@ -24,6 +24,8 @@ def checklist(settings):
         items.append("Set 'Related video' to the full episode (YouTube Studio > Details).")
     else:
         items.append("Set 'Related video' to the full episode (add its link in ClipSmith to put it in the description).")
+    if settings["effects"]["cover"]["enabled"]:
+        items.append("Upload the cover image (short_XX_cover.jpg).")
     items.append("Pin the question below as the first comment.")
     if settings.get("discord_url", "").strip():
         items.append("Share the short in Discord (Post to Discord button in ClipSmith).")

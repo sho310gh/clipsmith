@@ -18,15 +18,15 @@ its strongest line, keeps it short, cuts dead air and makes the ending flow back
 
 ![Shorts settings](docs/screenshots/1-shorts.jpg)
 
-## What's new in v0.6
+## What's new in v0.7
 
-- **Built for YouTube Shorts retention:** every Short starts on frame 1 (no fade) with the hook already on screen, starts
-  on its strongest line, and is 15-40 s by default.
-- **Seamless loop:** the end blends into the first frame, picture and sound.
-- **Grow your channel and Discord:** episode and Discord links in every description, a *Related video* reminder, an
-  AI-written pinned-comment question and a **Post to Discord** button.
-- **Series tag and title format** (e.g. `WYRD EP8 #3`), optional "FULL EPISODE" end text.
-- **Instagram/Facebook Reels export** replaces the TikTok export.
+- **Edit any Short:** change its start, end, title, hook or captions and re-render only that one. Gemini suggests three
+  title + hook options per Short.
+- **Spare moments and Find more:** swap a weak Short for a spare one, or ask for more moments that skip everything used.
+- **Better picks:** shouting and loud moments are measured on your computer and marked in the text Gemini reads.
+- **Cover images**, a **square layout** with bigger gameplay, and **series numbers** that continue across episodes.
+- **Fixed:** the loop no longer repeats the first syllable, silence trimming works with game sound in the background, and
+  all texts sit where YouTube does not cover them.
 
 All changes: [CHANGELOG.md](CHANGELOG.md) and [releases](https://github.com/sho310gh/clipsmith/releases).
 
@@ -45,18 +45,22 @@ All changes: [CHANGELOG.md](CHANGELOG.md) and [releases](https://github.com/sho3
 | | |
 |---|---|
 | **Amount and length** | Choose how many Shorts (e.g. 10 or 15) and the min/max length (default 15-40 s). The AI picks the length of each moment inside that range. |
-| **Two formats** | *Fit + blurred*: video at full width over a zoomed, blurred copy of itself. *Fill height*: zoomed so the whole height is filled (with a crop-position slider). |
+| **Edit any Short** | Change start, end, title, hook, captions, description, question or cover frame of one Short and re-render only that one. Three AI title + hook options to click. |
+| **Spare moments** | Extra moments Gemini liked are kept: add one, or swap it with a weak Short. **Find more moments** asks again and skips everything already used. |
+| **Three formats** | *Fit + blurred*: video at full width over a zoomed, blurred copy of itself. *Square + blurred*: bigger gameplay (56% of the height instead of 32%). *Fill height*: zoomed so the whole height is filled (with a crop-position slider). |
 | **Subtitle styler** | Font, size, bold, uppercase, colors, spoken-word highlight, words per line, outline, drop shadow, position, with a live preview rendered by the same engine as the final video. |
 | **Whoosh + instant intro** | The Short starts on frame 1 with a whoosh and a quick zoom settle (no fade). Fade from black or a white flash are optional. |
 | **Hook title card** | AI-written 3-6 word text, readable from the very first frame. |
 | **Punch-in zooms** | Quick zooms on the funniest or loudest moments (AI picks + loudness peaks) with a thud sound. |
 | **Seamless loop** | The last moment blends into the first frame, picture and sound, so the replay has no visible jump. The AI also prefers endings that flow back into the opening line. |
-| **Trim silences** | Cuts pauses with no speech *and* no game sound. |
+| **Trim silences** | Cuts pauses between words unless something loud happens in them. Quiet game sound or music does not block a cut. |
 | **Normalize loudness** | Evens out voice vs game volume. |
 | **AI upload text** | Title (with your title format), description with episode link, Discord link and hashtags, a pinned-comment question and a short checklist, shown in the app and saved as a `.txt`. |
 | **Episode + Discord links** | Your full-episode link and Discord invite go into every description; the checklist reminds you to set the full episode as the Short's *Related video*. |
-| **Post to Discord** | Paste the Short's YouTube link and post it (title, question, link) to your Discord channel through a webhook. |
-| **Series tag** | A small "WYRD EP8 #3" text at the top of every Short, and an optional title format like `{title} \| {series} #{n}`. |
+| **Post to Discord** | Paste the Short's YouTube link and post it (title, question, link) to your Discord channel through a webhook. If a bot already announces your uploads, switch it to send only the question. |
+| **Cover image** | A 1080x1920 picture per Short from its best frame with the hook in big letters. |
+| **Safe zone view** | The preview shades the areas YouTube covers with buttons and text. |
+| **Series tag** | A small "WYRD EP8 #3" text at the top of every Short, and an optional title format like `{title} \| {series} #{n}`. **Continue from my last project** carries the numbers on to the next episode. |
 | **"Full episode" end text** | Optional text in the last seconds that points at the Related video link. |
 | **Keyword emphasis** | Gemini picks the key words of each Short; they get their own color and size in the captions. |
 | **Glossary** | List player names, servers and mods. Whisper and Gemini get them as hints and near-miss caption words are corrected. |
@@ -77,7 +81,7 @@ Every effect is optional and can be switched on or off.
 - **Python 3.10 or newer** (3.10-3.12 recommended)
 - **ffmpeg 4.4 or newer** with libass (standard builds include it)
 - **A Gemini API key**, free to create (see below)
-- Optional: an NVIDIA GPU for much faster transcription (CPU works, just slower)
+- Optional: an NVIDIA GPU for much faster transcription and for video encoding (CPU works, just slower)
 
 Developed and used on Windows; the processing pipeline was also tested on Linux. macOS should work but is untested.
 
@@ -134,11 +138,13 @@ Then open **http://127.0.0.1:5000** in your browser.
 
 The first transcription downloads the Whisper model (the default `small` is roughly 0.5 GB; `large-v3` is several GB).
 
-> **Tip:** keep the ClipSmith folder outside Google Drive, OneDrive or Dropbox. Sync clients lock files while uploading and
-> would try to sync gigabytes of video.
+> **Tip:** keep your projects outside Google Drive, OneDrive or Dropbox. Sync clients lock files while uploading and
+> would try to sync gigabytes of video. Set another folder in step *Source* > *Projects folder*.
 
 **Optional NVIDIA GPU speed-up:** `pip install -r requirements-gpu.txt` (about 1 GB). Without it, or if the GPU libraries are
 missing, ClipSmith automatically falls back to CPU. To skip the GPU attempt, set the environment variable `WHISPER_DEVICE=cpu`.
+
+Video encoding uses the NVIDIA card by itself when ffmpeg supports it, and falls back to the processor. Switch it off in step *Process*.
 
 ## How to use it
 
@@ -153,6 +159,13 @@ The app is a five-step wizard.
 5. **Process.** Click **Start processing**. Progress is shown per step. You can cancel at any time and **Resume** later.
    When it finishes, preview each Short, download it, and copy its title, description and hashtags.
 
+6. **Improve.** Use **Edit this short** to fix a cut, hook or caption, swap in a spare moment, or press **Find more moments**.
+   Then press **Render changes**: finished Shorts that you did not touch stay as they are.
+
+![Results](docs/screenshots/4-results.jpg)
+
+![Short editor](docs/screenshots/5-editor.jpg)
+
 Changing settings after a run only redoes what is needed. For example, changing the subtitle style re-renders the Shorts but does not
 transcribe or ask Gemini again.
 
@@ -160,7 +173,7 @@ transcribe or ask Gemini again.
 
 ## Where your files go
 
-Everything for a project lives in `projects/<name>-<id>/`:
+Everything for a project lives in `projects/<name>-<id>/` (or in the projects folder you chose):
 
 ```
 project.json        settings and progress (open this to resume)
@@ -169,7 +182,7 @@ project.json        settings and progress (open this to resume)
 03_analysis/        what Gemini picked (segments.json + raw replies)
 04_cuts/            the raw cut of each moment
 05_subtitles/       .ass (styled) and .srt subtitle files
-06_shorts/          the finished Shorts (.mp4) and their upload text (.txt)
+06_shorts/          the finished Shorts (.mp4), covers (.jpg) and upload texts (.txt)
 07_reels/           (optional) videos + captions ready for Instagram / Facebook Reels
 ```
 
@@ -189,7 +202,7 @@ The finished Shorts are 1080x1920, H.264 video and AAC audio.
 |---|---|
 | `503 UNAVAILABLE` / "high demand" from Gemini | Google's servers are busy. ClipSmith retries and switches model automatically; if it still fails, wait a few minutes and press **Resume** (finished steps are kept) or pick another model. |
 | `cublas64_12.dll is not found` | Your GPU libraries are missing. ClipSmith falls back to CPU by itself. For GPU speed run `pip install -r requirements-gpu.txt`. |
-| `[WinError 5] Access is denied` on `project.json` | A sync client or antivirus is locking the file. Move ClipSmith out of Google Drive/OneDrive/Dropbox. |
+| `[WinError 5] Access is denied` on `project.json` | A sync client or antivirus is locking the file. Choose a projects folder outside Google Drive/OneDrive/Dropbox. |
 | `ffmpeg` not found | Install ffmpeg and open a new terminal so it is on your PATH. |
 | Gemini says the key is invalid | Re-copy the key from AI Studio, then click **Forget key** and paste it again. |
 | "Cache entry deserialization failed" during install | A harmless pip warning. `pip cache purge` clears it. |
@@ -203,7 +216,7 @@ Studio and copy the title, description and pinned comment from the app (or the `
 
 1. Set **Related video** to the full episode (YouTube Studio > Details). It is the clickable link under a Short; links in
    Shorts comments are not clickable.
-2. Pin the question as the first comment.
+2. Upload the cover image and pin the question as the first comment.
 3. Paste the Short's link into ClipSmith and press **Post to Discord** (needs a webhook: Discord > Server Settings >
    Integrations > Webhooks > New Webhook > Copy URL, then paste it in step *Shorts* > *Channel and links*).
 
@@ -212,9 +225,14 @@ the matching `.txt`.
 
 ## Limitations
 
-- The AI judges moments from **what is said**, so quiet moments with no commentary are less likely to be picked.
+- The AI judges moments from **what is said**, plus how loud it is, so quiet moments with no commentary are less likely to be picked.
 - Word timing comes from Whisper and can be slightly off on noisy audio. A bigger Whisper model is more accurate but slower.
 - The effects are tuned by feel; use the toggles and sliders to match your style.
+
+## Development
+
+`pip install -r requirements-dev.txt`, then `python -m pytest`. The tests need ffmpeg, use generated videos and never touch your
+projects or settings.
 
 ## Credits and license
 

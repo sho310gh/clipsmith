@@ -1,8 +1,11 @@
 """ffmpeg/ffprobe helpers and the cancellable runner context."""
 import json
+import os
 import subprocess
 import tempfile
 import threading
+
+from .project import load_prefs
 
 
 class Cancelled(Exception):
@@ -34,6 +37,37 @@ def probe(path):
     }
 
 
+_enc = {"gpu": None}
+_enc_lock = threading.Lock()
+
+
+def gpu_available():
+    """True if ffmpeg can really encode on an NVIDIA card (tested once with a tiny clip)."""
+    with _enc_lock:
+        if _enc["gpu"] is None:
+            try:
+                r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                    "color=s=640x360:d=0.2:r=30", "-pix_fmt", "yuv420p", "-c:v", "h264_nvenc",
+                                    "-f", "null", "-"], capture_output=True, timeout=30)
+                _enc["gpu"] = r.returncode == 0
+            except Exception:
+                _enc["gpu"] = False
+        return _enc["gpu"]
+
+
+def use_gpu():
+    if os.environ.get("CLIPSMITH_ENCODER") == "cpu" or load_prefs().get("encoder") == "cpu":
+        return False
+    return gpu_available()
+
+
+def video_codec(quality, gpu):
+    if gpu:
+        return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", str(quality + 2), "-b:v", "0",
+                "-pix_fmt", "yuv420p"]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-crf", str(quality)]
+
+
 class Context:
     """Passed to every pipeline step. Holds the project, API key and cancel flag."""
 
@@ -52,6 +86,17 @@ class Context:
         p = self._proc
         if p is not None and p.poll() is None:
             p.terminate()
+
+    def encode(self, before, quality, after, **kw):
+        """Encode H.264 on the GPU when there is one; if the card refuses a job, do it on the CPU instead."""
+        if use_gpu():
+            try:
+                return self.ffmpeg(before + video_codec(quality, True) + after, **kw)
+            except RuntimeError as e:
+                if not any(k in str(e).lower() for k in ("nvenc", "cuda", "encoder", "encode device")):
+                    raise
+                _enc["gpu"] = False
+        return self.ffmpeg(before + video_codec(quality, False) + after, **kw)
 
     def ffmpeg(self, args, duration=None, on_progress=None, cwd=None):
         """Run ffmpeg; report progress 0-1 via on_progress; raise on failure/cancel."""

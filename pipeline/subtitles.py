@@ -1,9 +1,10 @@
 """Step 5: build styled ASS subtitles (and a plain SRT) for each short from the transcript words."""
+import difflib
 import re
 
 from .edit import remap
 from .glossary import fix_words
-from .project import short_name
+from .project import short_name, short_number
 from .transcribe import load as load_transcript
 
 W, H = 1080, 1920
@@ -26,14 +27,63 @@ def _srt_t(sec):
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
-def words_in_range(transcript, start, end):
+def in_range(words, start, end):
+    """Words (source times) that lie inside [start, end], moved to clip time."""
+    return [{"w": w["w"], "start": max(0.0, w["start"] - start), "end": min(end - start, w["end"] - start)}
+            for w in words if w["start"] >= start - 0.05 and w["end"] <= end + 0.05]
+
+
+def source_words(p, tr, s):
+    """Caption words of a short in source time: transcript + glossary fix, with hand-edited captions on top."""
+    a, b = float(s["start"]), float(s["end"])
+    words = [w for seg in tr["segments"] if seg["end"] >= a and seg["start"] <= b for w in seg["words"]]
+    words = fix_words(words, p.settings.get("glossary", ""))
+    cap = s.get("captions")
+    if cap:
+        words = [w for w in words if not cap["start"] <= (w["start"] + w["end"]) / 2 <= cap["end"]] + cap["words"]
+        words.sort(key=lambda w: w["start"])
+    return words
+
+
+def align_text(words, text, start, end):
+    """Put an edited caption text onto the timing of the original words. Unchanged words keep their exact time,
+    changed or added ones share the time of the words they replace."""
+    tokens = text.split()
+    if not tokens:
+        return []
+
+    def spread(toks, a, b):
+        total, out, t = sum(len(x) + 1 for x in toks), [], a
+        for x in toks:
+            d = (b - a) * (len(x) + 1) / total
+            out.append({"w": x, "start": round(t, 3), "end": round(t + d, 3)})
+            t += d
+        return out
+
+    if not words:
+        return spread(tokens, start, end)
+    old = [w["w"].lower() for w in words]
     out = []
-    for seg in transcript["segments"]:
-        if seg["end"] < start or seg["start"] > end:
-            continue
-        for w in seg["words"]:
-            if w["start"] >= start - 0.05 and w["end"] <= end + 0.05:
-                out.append({"w": w["w"], "start": max(0.0, w["start"] - start), "end": min(end - start, w["end"] - start)})
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, [t.lower() for t in tokens], False).get_opcodes():
+        if op == "equal":
+            out += [{**words[i], "w": tokens[j]} for i, j in zip(range(i1, i2), range(j1, j2))]
+        elif op == "replace" and i2 - i1 == j2 - j1:
+            out += [{**words[i], "w": tokens[j]} for i, j in zip(range(i1, i2), range(j1, j2))]
+        elif op == "replace":
+            out += spread(tokens[j1:j2], words[i1]["start"], words[i2 - 1]["end"])
+        elif op == "insert":
+            prev_end = out[-1]["end"] if out else start
+            nxt = words[i1]["start"] if i1 < len(words) else end
+            if nxt - prev_end >= 0.15 * (j2 - j1):
+                out += spread(tokens[j1:j2], prev_end, nxt)
+            elif out:  # no gap: share the time of the word before
+                last = out.pop()
+                out += spread([last["w"]] + tokens[j1:j2], last["start"], max(last["end"], nxt))
+            else:
+                w = words[i1]
+                half = (w["start"] + w["end"]) / 2
+                out += spread(tokens[j1:j2], w["start"], half)
+                words = words[:i1] + [{**w, "start": half}] + words[i1 + 1:]
     return out
 
 
@@ -74,7 +124,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{style['font']},{int(style['size'])},{primary},{primary},{ass_color(style['outline_color'])},{back},{-1 if style['bold'] else 0},0,0,0,100,100,0,0,1,{style['outline']},{style['shadow']},5,80,80,0,1
+Style: Default,{style['font']},{int(style['size'])},{primary},{primary},{ass_color(style['outline_color'])},{back},{-1 if style['bold'] else 0},0,0,0,100,100,0,0,1,{style['outline']},{style['shadow']},5,140,140,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -154,16 +204,17 @@ def short_words(p, tr, s):
     """Final caption words of a short on the output timeline (glossary fix, silence trim, cold-open teaser)."""
     plan = s.get("plan") or {}
     segs = plan.get("segments") or []
-    words = words_in_range(tr, s["start"], s["end"])
-    if len(segs) > 1:  # silences were trimmed: move the words onto the shortened timeline
+    src = source_words(p, tr, s)
+    words = in_range(src, s["start"], s["end"])
+    if len(segs) > 1 or (segs and segs[0][0] > 0):  # silences were trimmed: move the words onto the shortened timeline
         moved = [{"w": w["w"], "start": remap(w["start"], segs), "end": remap(w["end"], segs)} for w in words]
         words = [w for w in moved if w["end"] - w["start"] > 0.01]
     tz = plan.get("teaser")
     if tz:
-        lead = words_in_range(tr, s["start"] + tz["a"], s["start"] + tz["b"])
+        lead = in_range(src, s["start"] + tz["a"], s["start"] + tz["b"])
         shift = tz["dur"]
         words = lead + [{**w, "start": w["start"] + shift, "end": w["end"] + shift} for w in words]
-    return fix_words(words, p.settings.get("glossary", ""))
+    return words
 
 
 def hook_for(p, s, text=None, duration=None):
@@ -179,13 +230,14 @@ def overlays_for(settings, index, duration):
     out = []
     ser = settings.get("series") or {}
     if ser.get("enabled") and ser.get("name", "").strip():
-        out.append({"text": f"{ser['name'].strip()} #{index}", "start": 0, "end": duration, "y": 9,
+        out.append({"text": f"{ser['name'].strip()} #{short_number(settings, {'index': index})}",
+                    "start": 0, "end": duration, "y": 16.5,
                     "size": int(ser.get("size", 40)), "color": "#FFFFFF", "alpha": 0x30, "bord": 3})
     cta = settings["effects"].get("cta") or {}
     if cta.get("enabled") and cta.get("text", "").strip():
         d = min(float(cta.get("duration", 2)), duration / 3)
         out.append({"text": cta["text"].strip(), "start": max(0.0, duration - d), "end": duration,
-                    "y": float(cta.get("y_percent", 80)), "size": int(cta.get("size", 64)),
+                    "y": float(cta.get("y_percent", 24)), "size": int(cta.get("size", 64)),
                     "color": cta.get("color", "#FFFFFF"), "fade": 150})
     return out
 

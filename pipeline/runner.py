@@ -43,7 +43,10 @@ def run_pipeline(ctx):
             p.set_step(step, "done", progress=1)
         p.set_state("done")
     except Cancelled:
-        if current:
+        if current == "analyze" and p.data["shorts"]:  # "find more" was stopped: the finished shorts stay as they are
+            p.data.pop("more", None)
+            p.set_step(current, "done", "Search for more moments cancelled", 1)
+        elif current:
             p.set_step(current, "pending", "Cancelled - resume to continue")
         p.set_state("cancelled")
     except Exception as e:  # keep the message visible in the UI and in a log

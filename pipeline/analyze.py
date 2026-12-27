@@ -1,20 +1,24 @@
 """Step 3: Gemini picks the most viral segments; results are validated and snapped to word boundaries."""
 import bisect
 import json
-from .glossary import gemini_block
 import time
 
+from .edit import loud_marks, rms_windows
+from .editor import add_shorts
+from .glossary import gemini_block
+from .media import Cancelled
 from .transcribe import load as load_transcript
 
 MAX_CHARS = 350_000  # transcript chars per Gemini call; longer videos are split into windows
 
 # ---------------------------------------------------------------------------
 # HARDCODED PROMPT - edit here to change what "viral" means.
-# Tokens replaced at runtime: <<COUNT>> <<MIN>> <<MAX>> <<GLOSSARY>> <<TRANSCRIPT>>
+# Tokens replaced at runtime: <<COUNT>> <<MIN>> <<MAX>> <<GLOSSARY>> <<USED>> <<TRANSCRIPT>>
 # ---------------------------------------------------------------------------
 VIRAL_PROMPT = """You are an expert short-form video editor who turns long Minecraft videos (survival, SMP/multiplayer, challenges, hardcore, speedruns, builds, redstone, PvP) into viral YouTube Shorts.
 
 Below is a timestamped transcript of one video. Each line is "[start-end] text" with times in seconds.
+The audio was measured too: (LOUD) and (VERY LOUD) mark lines with shouting, laughter, explosions or other sudden noise, and "[start-end] ... (very loud, no speech)" is a loud moment without words. They often sit on the best reactions, so check what is said right before and after them. Loudness alone is not a reason to pick a moment, and the marks are not part of the speech.
 Select the <<COUNT>> best moments to turn into standalone Shorts.
 
 How YouTube judges a Short: viewers decide in under 2 seconds whether to swipe away, then the share of the Short they watch and whether it loops decide how far it is pushed. So:
@@ -42,6 +46,7 @@ Rules:
 - "title": catchy, max 8 words, makes people curious (no clickbait that the Short does not deliver).
 - "score": viral potential from 1 to 100. "hook_strength": 1 to 10, how strongly the first 2 seconds stop the scroll.
 - "hook": 3 to 6 words of bold on-screen text shown from the first frame that creates curiosity or states the stakes (e.g. "HE SURVIVED THIS?!"). No hashtags, no emojis.
+- "options": exactly 2 alternatives for title and hook, each with a different angle than the main one (for example curiosity, stakes, or a funny quote).
 - "peaks": up to 3 timestamps in seconds (inside start and end, at least 3 seconds apart, not in the first 2 seconds) of the funniest or most intense moments, where a quick zoom would land.
 - "description": one or two sentences for the YouTube description. "hashtags": 3 to 6 relevant hashtags starting with # (always include #minecraft and #shorts).
 - "keywords": up to 8 single words that are spoken in the Short and carry the meaning (names, numbers, items, mobs, the punchline word); they get highlighted in the captions.
@@ -49,9 +54,9 @@ Rules:
 - "teaser": the single most shocking 2 to 3 second moment of the Short as {"start": s, "end": e} (seconds, inside the Short, at least 8 seconds after its start). It may be replayed as a cold open before the Short begins.
 
 Return ONLY a JSON array, no prose, in this format:
-[{"start": 123.4, "end": 151.0, "title": "...", "score": 92, "hook_strength": 8, "reason": "one sentence why it works", "hook": "...", "peaks": [131.2, 140.8], "description": "...", "hashtags": ["#minecraft", "#shorts"], "keywords": ["creeper", "diamond"], "question": "...", "teaser": {"start": 140.0, "end": 142.6}}]
+[{"start": 123.4, "end": 151.0, "title": "...", "score": 92, "hook_strength": 8, "reason": "one sentence why it works", "hook": "...", "options": [{"title": "...", "hook": "..."}, {"title": "...", "hook": "..."}], "peaks": [131.2, 140.8], "description": "...", "hashtags": ["#minecraft", "#shorts"], "keywords": ["creeper", "diamond"], "question": "...", "teaser": {"start": 140.0, "end": 142.6}}]
 
-<<GLOSSARY>>TRANSCRIPT:
+<<GLOSSARY>><<USED>>TRANSCRIPT:
 <<TRANSCRIPT>>
 """
 
@@ -156,7 +161,25 @@ def _nearest(values, target, tol):
     return best if best is not None and abs(best - target) <= tol else target
 
 
-def snap_and_select(cands, words, count, min_len, max_len, total):
+def _options(c):
+    out = []
+    for o in c.get("options") if isinstance(c.get("options"), list) else []:
+        if isinstance(o, dict) and (o.get("title") or o.get("hook")):
+            out.append({"title": str(o.get("title") or c.get("title", ""))[:80],
+                        "hook": str(o.get("hook") or c.get("hook", ""))[:60]})
+    return out[:2]
+
+
+def transcript_lines(tr, rms):
+    """Transcript for the prompt, with loudness marks (see edit.loud_marks)."""
+    marks, extra = loud_marks(rms, tr["segments"])
+    rows = [(s["start"], f"[{s['start']:.1f}-{s['end']:.1f}] {s['text']}{m}") for s, m in zip(tr["segments"], marks)]
+    rows += [(a, f"[{a:.1f}-{b:.1f}] ... (very loud, no speech)") for a, b in extra]
+    return [r[1] for r in sorted(rows)]
+
+
+def snap_and_select(cands, words, count, min_len, max_len, total, used=()):
+    """Best `count` moments that overlap neither each other nor the `used` (start, end) ranges, best first."""
     starts = sorted(w["start"] for w in words)
     ends = sorted(w["end"] for w in words)
     limit = max_len - 0.5  # room for padding
@@ -165,7 +188,8 @@ def snap_and_select(cands, words, count, min_len, max_len, total):
         try:
             s, e = float(c["start"]), float(c["end"])
             score = float(c.get("score", 0))
-            hook_strength = max(0.0, min(10.0, float(c.get("hook_strength", 5) or 5)))
+            hs = c.get("hook_strength")
+            hook_strength = max(0.0, min(10.0, float(5 if hs is None else hs)))
         except (KeyError, TypeError, ValueError):
             continue
         if e <= s:
@@ -206,20 +230,44 @@ def snap_and_select(cands, words, count, min_len, max_len, total):
             except (KeyError, TypeError, ValueError):
                 pass
         ok.append({"start": round(s, 2), "end": round(e, 2), "title": str(c.get("title", "Untitled"))[:80],
-                   "score": score, "hook_strength": hook_strength, "rank": round(0.7 * score + 3 * hook_strength, 1), "reason": str(c.get("reason", ""))[:300], "hook": str(c.get("hook", ""))[:60],
+                   "score": score, "hook_strength": hook_strength, "rank": round(0.7 * score + 3 * hook_strength, 1),
+                   "reason": str(c.get("reason", ""))[:300], "hook": str(c.get("hook", ""))[:60],
+                   "options": _options(c),
                    "peaks": peaks[:3], "description": str(c.get("description", ""))[:500], "hashtags": tags[:10],
                    "keywords": kws[:8], "teaser": teaser, "question": str(c.get("question", "")).strip()[:120]})
     ok.sort(key=lambda x: -x["rank"])  # viral score, weighted towards a strong first 2 seconds
-    chosen = []
+    chosen, taken = [], [{"start": a, "end": b} for a, b in used]
     for c in ok:  # greedy: best rank first, skip overlaps
-        if all(min(c["end"], o["end"]) - max(c["start"], o["start"]) <= 0 for o in chosen):
+        if all(min(c["end"], o["end"]) - max(c["start"], o["start"]) <= 0 for o in chosen + taken):
             chosen.append(c)
         if len(chosen) == count:
             break
     return chosen
 
 
+MAX_SPARES = 20
+
+
 def run(ctx):
+    """First run: pick the shorts. With shorts already there it only looks for more of them and never fails the
+    project: finished shorts stay usable whatever Gemini answers."""
+    p = ctx.project
+    if not p.data["shorts"]:
+        return _run(ctx, 0)
+    more = int(p.data.get("more") or 0)
+    if more:
+        try:
+            _run(ctx, more)
+        except Cancelled:
+            raise
+        except Exception as e:
+            p.set_step("analyze", "running", f"No new moments: {str(e)[:300]}", 1)
+        with p.lock:
+            p.data.pop("more", None)
+            p.save()
+
+
+def _run(ctx, more):
     p = ctx.project
     st = p.settings
     if not ctx.api_key:
@@ -229,35 +277,50 @@ def run(ctx):
 
     tr = load_transcript(p)
     out_dir = p.step_dir("analyze")
-    lines = [f"[{s['start']:.1f}-{s['end']:.1f}] {s['text']}" for s in tr["segments"]]
-    if not lines:
+    if not tr["segments"]:
         raise RuntimeError("Transcript is empty - nothing to analyze")
+    p.set_step("analyze", "running", "Measuring loudness", 0)
+    rms = rms_windows(p.source_path(), check=ctx.check) if p.data["source"].get("has_audio", True) else None
+    lines = transcript_lines(tr, rms)
+    count = more or st["count"]
+    used = [(s["start"], s["end"]) for s in p.data["shorts"] + (p.data["spares"] if more else [])]
+    used_text = ("Already used, pick different moments that do not overlap these (seconds): "
+                 + ", ".join(f"{a:.0f}-{b:.0f}" for a, b in used) + "\n") if used else ""
 
     chunks = _windows(lines)
-    want = min(40, max(st["count"] * 2, st["count"] + 3))  # over-ask, then filter
+    want = min(40, max(count * 2, count + 3))  # over-ask, then filter
     per = -(-want // len(chunks))
     cands = []
     for i, chunk in enumerate(chunks):
         p.set_step("analyze", "running", f"Asking Gemini ({i + 1}/{len(chunks)})", i / len(chunks))
         prompt = (VIRAL_PROMPT.replace("<<COUNT>>", str(per)).replace("<<MIN>>", str(st["min_len"]))
                   .replace("<<MAX>>", str(st["max_len"])).replace("<<GLOSSARY>>", gemini_block(st.get("glossary", "")))
+                  .replace("<<USED>>", used_text)
                   .replace("<<TRANSCRIPT>>", "\n".join(chunk)))
-        cands += _ask(ctx, prompt, st["gemini_model"], out_dir / f"gemini_raw_{i + 1}.json")
+        cands += _ask(ctx, prompt, st["gemini_model"], out_dir / f"gemini_raw_{'more_' if more else ''}{i + 1}.json")
 
     words = [w for s in tr["segments"] for w in s["words"]]
-    chosen = snap_and_select(cands, words, st["count"], st["min_len"], st["max_len"], tr["duration"])
+    found = snap_and_select(cands, words, count + MAX_SPARES, st["min_len"], st["max_len"], tr["duration"], used)
+    chosen, spares = found[:count], found[count:]
     if not chosen:
         raise RuntimeError("Gemini returned no usable segments (check length limits or try again)")
 
-    shorts = [{"index": i + 1, **c, "cut": "pending", "subtitles": "pending", "render": "pending"}
-              for i, c in enumerate(chosen)]
-    (out_dir / "segments.json").write_text(
-        json.dumps({"model": st["gemini_model"], "candidates": len(cands), "shorts": shorts}, indent=2, ensure_ascii=False),
-        encoding="utf-8")
     with p.lock:
-        p.data["shorts"] = shorts
+        shorts = add_shorts(p, chosen)
+        p.data["spares"] = (spares + p.data["spares"])[:MAX_SPARES]
+        for k in ("cut", "subtitles", "render", "export"):
+            p.data["steps"][k] = {"status": "pending", "message": "", "progress": 0}
         p.save()
+    if more:
+        p.set_step("analyze", "running", f"Added {len(shorts)} more", 1)
+        return
+    (out_dir / "segments.json").write_text(
+        json.dumps({"model": st["gemini_model"], "candidates": len(cands), "shorts": shorts,
+                    "spares": spares}, indent=2, ensure_ascii=False),
+        encoding="utf-8")
     msg = f"Selected {len(shorts)} of {st['count']} requested"
     if len(shorts) < st["count"]:
         msg += " (not enough non-overlapping segments in the length range)"
+    if spares:
+        msg += f", {len(spares)} spare"
     p.set_step("analyze", "running", msg, 1)

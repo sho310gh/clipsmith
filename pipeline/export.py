@@ -1,8 +1,9 @@
-"""Step 7 (optional): a ready-to-upload folder for Instagram and Facebook Reels - numbered videos, a caption file per
-video and one combined captions.txt. The videos are the finished shorts (no re-render, no watermark)."""
+"""Step 7: cover images, and (optional) a ready-to-upload folder for Instagram and Facebook Reels - numbered videos,
+a caption file per video and one combined captions.txt. The videos are the finished shorts (no re-render, no watermark)."""
 import re
 import shutil
 
+from . import covers, metadata
 from .project import custom_tags, merged_tags, short_name
 
 YT_ONLY = ("#shorts", "#youtubeshorts", "#ytshorts")
@@ -35,8 +36,16 @@ def caption(settings, s):
 
 def run(ctx):
     p = ctx.project
+    metadata.write(p)  # titles and texts may have been edited since the last render
+    msg = ""
+    if p.settings["effects"]["cover"]["enabled"]:
+        for n, s in enumerate(p.data["shorts"]):
+            ctx.check()
+            p.set_step("export", "running", f"Cover {n + 1}/{len(p.data['shorts'])}", n / len(p.data["shorts"]) / 2)
+            covers.make(p, s)
+        msg = f"{len(p.data['shorts'])} covers ready"
     if not p.settings["effects"]["reels"]["enabled"]:
-        p.set_step("export", "running", "Reels export is off (enable it in Effects)", 1)
+        p.set_step("export", "running", msg or "Covers and Reels export are off (enable them in Effects)", 1)
         return
     out_dir = p.step_dir("export")
     render_dir = p.step_dir("render")
@@ -54,4 +63,4 @@ def run(ctx):
         p.set_short(s["index"], reels=f"{stem}.mp4", reels_text=text)
         lines.append(f"{stem}.mp4\n{text}\n")
     (out_dir / "captions.txt").write_text("\n".join(lines), encoding="utf-8")
-    p.set_step("export", "running", f"{len(shorts)} videos ready in 07_reels", 1)
+    p.set_step("export", "running", (msg + ", " if msg else "") + f"{len(shorts)} videos ready in 07_reels", 1)

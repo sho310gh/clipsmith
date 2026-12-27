@@ -61,7 +61,7 @@ button.ghost{background:none}
 .cambox{position:absolute;border:2px solid var(--ember);background:#ff8a3d33;pointer-events:none}
 textarea[data-s]{width:100%;min-height:64px;background:var(--panel2);color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit}
 .presets{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.formats{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.formats{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
 .fmt{border:2px solid var(--line);border-radius:11px;padding:11px;cursor:pointer;display:flex;gap:13px;align-items:center;background:var(--panel2)}
 .fmt input{display:none}
 .fmt.sel{border-color:var(--ember);box-shadow:0 0 0 3px #ff8a3d22}
@@ -71,9 +71,11 @@ textarea[data-s]{width:100%;min-height:64px;background:var(--panel2);color:inher
 .ph.fill{background:linear-gradient(135deg,#6d8f3a,#8b6b3a)}
 .ph.fit{background:#2c4561}
 .ph.fit::after{content:"";position:absolute;left:0;right:0;top:36%;height:28%;background:linear-gradient(135deg,#6d8f3a,#8b6b3a)}
+.ph.square{background:#2c4561}
+.ph.square::after{content:"";position:absolute;left:0;right:0;top:22%;height:56%;background:linear-gradient(135deg,#6d8f3a,#8b6b3a)}
 .ph::before{content:"";position:absolute;left:5px;right:5px;bottom:11%;height:5px;background:#fff;border-radius:2px;z-index:2}
 aside{position:sticky;top:78px;align-self:start}
-.phone{border:7px solid #1d2232;border-radius:34px;background:#000;overflow:hidden;box-shadow:0 20px 60px #000a,0 0 0 1px var(--line)}
+.phone{position:relative;border:7px solid #1d2232;border-radius:34px;background:#000;overflow:hidden;box-shadow:0 20px 60px #000a,0 0 0 1px var(--line)}
 #preview{width:100%;aspect-ratio:9/16;object-fit:contain;display:block;background:#000}
 #preview.busy{opacity:.5}
 .fxgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
@@ -107,6 +109,23 @@ aside{position:sticky;top:78px;align-self:start}
 .acts a:hover,.acts button:hover{border-color:var(--ember)}
 .badges span{font-size:11px;border:1px solid var(--line);border-radius:10px;padding:1px 7px;margin-right:4px;color:var(--muted)}
 .badges span.done{color:var(--ok);border-color:#166534}
+.safe{position:absolute;pointer-events:none;background:#ff3b3b38}
+.safe.t{left:0;right:0;top:0;height:15%}.safe.b{left:0;right:0;bottom:0;height:35%}.safe.r{right:0;top:15%;height:50%;width:17.8%}
+.cover{width:54px;aspect-ratio:9/16;object-fit:cover;border-radius:6px;float:right;margin:0 0 6px 8px;border:1px solid var(--line2)}
+.spare{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.spare>div:first-child{flex:1;min-width:240px}
+.spare select,.spare button{font-size:12px;padding:6px 10px}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--line2);border-radius:14px;padding:20px;width:min(860px,94vw);max-height:92vh;overflow:auto}
+dialog::backdrop{background:#000a}
+dialog h3{margin:0 0 14px;font-size:17px}
+dialog video{width:100%;max-height:40vh;background:#000;border-radius:9px;display:block}
+dialog .field{margin-top:12px}
+dialog input[type=text],dialog textarea{width:100%;background:var(--panel2);color:inherit;border:1px solid var(--line);border-radius:9px;padding:9px 11px;font:inherit}
+.range{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.range input{width:96px}
+.range button{padding:6px 10px;font-size:13px}
+.opts{display:flex;flex-wrap:wrap;gap:6px}
+.opts button{font-size:12px;padding:6px 10px;text-align:left}
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;background:#0f1320;border:1px solid var(--line2);padding:11px 17px;border-radius:10px;max-width:90vw;z-index:9;display:none;box-shadow:0 10px 40px #000a}
 #toast.err{border-color:#7f1d1d;color:var(--err)}
 </style>
@@ -143,6 +162,14 @@ aside{position:sticky;top:78px;align-self:start}
           <button id="btnOpenList">Open</button>
           <div class="field"><label>&hellip;or choose its project.json</label><input type="file" id="pJson" accept=".json"></div>
         </div>
+      </div>
+      <div class="card" id="folderBox">
+        <h3>Projects folder</h3>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:280px"><label>Folder for new projects (empty = "projects" next to ClipSmith)</label><input type="text" id="projDir" placeholder="D:\ClipSmith projects"></div>
+          <button id="btnProjDir">Save folder</button>
+        </div>
+        <div class="note">Tip: pick a folder that is not synced by Google Drive, OneDrive or Dropbox. Projects hold large working files that would all be uploaded. Projects in the old folder stay available.</div>
       </div>
       <div class="card hidden" id="currentBox">
         <h3>Current project</h3>
@@ -187,12 +214,16 @@ aside{position:sticky;top:78px;align-self:start}
           <div class="field" style="flex:1;min-width:240px"><label>Title format &ndash; {title} {series} {n}</label><input type="text" data-s="title_format" placeholder="{title} | {series} #{n}"></div>
           <div class="field" style="flex:1;min-width:240px"><label>Discord webhook (saved on this computer, for "Post to Discord")</label><input type="password" id="discordHook" autocomplete="off" placeholder="https://discord.com/api/webhooks/..."></div>
         </div>
+        <div class="row" style="margin-top:10px">
+          <div class="field" style="flex:1;min-width:240px"><label>"Post to Discord" sends</label><select id="discordMode"><option value="full">Title, question and YouTube link</option><option value="question">Only the question (a bot already announces my uploads)</option></select></div>
+        </div>
         <div class="note">Both links go into every description. Set the full episode as the short's <b>Related video</b> in YouTube Studio: it is the clickable link under the short (links in Shorts comments are not clickable). Series name: Effects &rarr; Series tag. Changing these does not re-render anything.</div>
       </div>
       <div class="card">
         <h3>Format</h3>
         <div class="formats">
           <label class="fmt" data-f="fit"><input type="radio" name="format" value="fit" data-s="format"><span class="ph fit"></span><span><b>Fit + blurred</b><small>Full width, blurred zoomed copy fills top and bottom</small></span></label>
+          <label class="fmt" data-f="square"><input type="radio" name="format" value="square" data-s="format"><span class="ph square"></span><span><b>Square + blurred</b><small>Bigger gameplay: 56% of the height instead of 32%, sides cropped</small></span></label>
           <label class="fmt" data-f="fill"><input type="radio" name="format" value="fill" data-s="format"><span class="ph fill"></span><span><b>Fill height</b><small>Zoomed so the whole height is filled (sides cropped)</small></span></label>
         </div>
         <div class="ctl" id="cropRow" style="margin-top:12px;max-width:520px"><span class="lbl">Crop position</span><input type="range" data-s="crop_x" min="0" max="100"><span class="val" data-val="crop_x"></span></div>
@@ -249,26 +280,52 @@ aside{position:sticky;top:78px;align-self:start}
         </div>
         <div class="steps" id="stepCards"></div>
         <div class="bar"><i id="overall"></i></div>
+        <label class="note" style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="useGpu"> <span id="gpuNote">Use the graphics card for encoding</span></label>
       </div>
       <div class="card">
         <h3>Results</h3>
         <div class="note" id="folderNote" style="margin:0 0 12px"></div>
         <div class="shorts" id="shorts"></div>
       </div>
+      <div class="card hidden" id="moreBox">
+        <h3>More moments</h3>
+        <div class="row">
+          <div class="field"><label>How many</label><input type="number" id="moreCount" min="1" max="20" value="5"></div>
+          <button id="btnMore">Find more moments</button>
+        </div>
+        <div class="note">Asks Gemini again, skips everything already used and adds the new shorts below the others.</div>
+        <div id="spares" style="margin-top:14px"></div>
+      </div>
       <div class="nav"><button data-go="4">&larr; Back</button><span></span></div>
     </section>
   </main>
 
   <aside>
-    <div class="phone"><img id="preview" alt="Preview"></div>
+    <div class="phone"><img id="preview" alt="Preview"><div id="safe"><i class="safe t"></i><i class="safe b"></i><i class="safe r"></i></div></div>
+    <label class="note" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="showSafe" checked> Show areas YouTube covers with buttons and text</label>
     <div class="note">Sample text on a frame of your video. Zoom, whoosh and fades are applied in the final render only.</div>
   </aside>
 </div>
+<dialog id="editor">
+  <h3 id="edTitle"></h3>
+  <video id="edVideo" controls preload="metadata"></video>
+  <div class="note" id="edNoVideo"></div>
+  <div class="field"><label>Start (seconds in the original video)</label><div class="range"><input type="number" id="edStart" step="0.1" min="0"><button data-nudge="edStart:-0.5">-0.5</button><button data-nudge="edStart:0.5">+0.5</button><button data-here="edStart">Use player position</button></div></div>
+  <div class="field"><label>End</label><div class="range"><input type="number" id="edEnd" step="0.1" min="0"><button data-nudge="edEnd:-0.5">-0.5</button><button data-nudge="edEnd:0.5">+0.5</button><button data-here="edEnd">Use player position</button><button id="edPlay">Play selection</button><span class="note" id="edLen" style="margin:0"></span></div></div>
+  <div class="field"><label>Hook (big text at the start)</label><input type="text" id="edHook" maxlength="60"></div>
+  <div class="field"><label>Title</label><input type="text" id="edName" maxlength="80"></div>
+  <div class="field" id="edOptBox"><label>AI options (click to use title and hook)</label><div class="opts" id="edOpts"></div></div>
+  <div class="field"><label>Captions</label><textarea id="edCaps" rows="4"></textarea></div>
+  <div class="field"><label>Description</label><input type="text" id="edDesc" maxlength="500"></div>
+  <div class="field"><label>Pinned comment question</label><input type="text" id="edQuestion" maxlength="120"></div>
+  <div class="field"><label>Cover frame</label><div class="range"><span id="edCover" style="font-size:13px"></span><button id="edCoverHere">Use player position</button><button id="edCoverAuto">Automatic</button></div></div>
+  <div class="nav" style="margin-top:18px"><button id="edCancel">Cancel</button><span style="display:flex;gap:8px"><button id="edSave">Save</button><button class="primary" id="edSaveRun">Save and render</button></span></div>
+</dialog>
 <div id="toast"></div>
 
 <script>
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
-const PIPE = {ingest:'Source', transcribe:'Transcribe', analyze:'Find viral moments', cut:'Cut clips', subtitles:'Subtitles', render:'Render + effects', export:'Reels export'};
+const PIPE = {ingest:'Source', transcribe:'Transcribe', analyze:'Find viral moments', cut:'Cut clips', subtitles:'Subtitles', render:'Render + effects', export:'Covers + Reels'};
 const STEPS = ['Source', 'Shorts', 'Style', 'Effects', 'Process'];
 const STYLE_FIELDS = [
   {k:'style.font', label:'Font', type:'font'},
@@ -306,20 +363,24 @@ const FX = [
     {k:'effects.zoom.sfx', label:'Thud sound on zoom', type:'check'}]},
   {id:'loop', title:'Seamless loop', desc:'The last moment blends into the first frame (picture and sound), so the replay has no visible jump. Replays count.', toggle:'effects.loop.enabled', controls:[
     {k:'effects.loop.blend', label:'Blend length (s)', type:'range', min:0.2, max:1, step:0.05}]},
-  {id:'trim', title:'Trim silences', desc:'Cuts pauses with no speech and no game sound. Shorts can end up shorter than your minimum length.', toggle:'effects.trim.enabled', controls:[
+  {id:'trim', title:'Trim silences', desc:'Cuts pauses between words unless something loud happens in them. Quiet game sound and music do not block a cut. Shorts can end up shorter than your minimum length.', toggle:'effects.trim.enabled', controls:[
     {k:'effects.trim.min_pause', label:'Shortest pause (s)', type:'range', min:0.4, max:2, step:0.1}]},
   {id:'teaser', title:'Cold-open teaser', desc:'Replays the most shocking 2-3 s at the very start of longer shorts, then the short begins. Re-cuts the clips.', toggle:'effects.teaser.enabled', controls:[
     {k:'effects.teaser.duration', label:'Teaser length (s)', type:'range', min:1.5, max:4.5, step:0.5},
     {k:'effects.teaser.min_short', label:'Only for shorts from (s)', type:'range', min:15, max:60, step:5}]},
   {id:'series', title:'Series tag', desc:'Small "WYRD EP8 #3" text at the top of every short. Recognisable series get binged and followed.', toggle:'series.enabled', controls:[
     {k:'series.name', label:'Series / episode', type:'text', ph:'WYRD EP8'},
+    {k:'series.start', label:'First number', type:'number', min:1, max:9999},
     {k:'series.size', label:'Size', type:'range', min:28, max:70, step:2}]},
   {id:'cta', title:'"Full episode" end text', desc:'A short text in the last seconds pointing at the Related video link under the short.', toggle:'effects.cta.enabled', controls:[
     {k:'effects.cta.text', label:'Text', type:'text', ph:'FULL EPISODE \u2193'},
     {k:'effects.cta.duration', label:'Show for (s)', type:'range', min:1, max:4, step:0.5},
     {k:'effects.cta.size', label:'Size', type:'range', min:40, max:110, step:2},
     {k:'effects.cta.color', label:'Color', type:'color'},
-    {k:'effects.cta.y_percent', label:'Vertical position', type:'range', min:50, max:90, step:1}]},
+    {k:'effects.cta.y_percent', label:'Vertical position', type:'range', min:15, max:90, step:1}]},
+  {id:'cover', title:'Cover image', desc:'A 1080x1920 picture per short from its best frame, with the hook in big letters. Upload it as the cover in YouTube.', toggle:'effects.cover.enabled', controls:[
+    {k:'effects.cover.text', label:'Show the hook', type:'check'},
+    {k:'effects.cover.size', label:'Text size', type:'range', min:80, max:220, step:5}]},
   {id:'reels', title:'Export for Instagram + Facebook Reels', desc:'Folder 07_reels: the same videos (no watermark) with Reels captions and 3-5 hashtags, without #shorts.', toggle:'effects.reels.enabled', controls:[]},
   {id:'audio', title:'Normalize loudness', desc:'Evens out voice vs game volume to a standard level.', toggle:'effects.audio.normalize', controls:[]},
   {id:'metadata', title:'AI upload text', desc:'Title, description with your links and hashtags, a pinned-comment question and a checklist, saved as a .txt next to every short.', toggle:'effects.metadata.enabled', controls:[]},
@@ -348,10 +409,11 @@ function setPath(o, p, v) { const ks = p.split('.'); let a = o; ks.slice(0, -1).
 
 /* ---------- build controls ---------- */
 function control(f) {
-  const row = el('div', {class: 'ctl' + (f.type === 'check' ? ' check' : f.type === 'select' ? ' sel' : f.type === 'font' || f.type === 'color' || f.type === 'text' ? ' col' : '')}, el('span', {class:'lbl'}, f.label));
+  const row = el('div', {class: 'ctl' + (f.type === 'check' ? ' check' : f.type === 'select' ? ' sel' : f.type === 'font' || f.type === 'color' || f.type === 'text' || f.type === 'number' ? ' col' : '')}, el('span', {class:'lbl'}, f.label));
   let inp;
   if (f.type === 'font') inp = el('input', {type:'text', list:'fonts'});
   else if (f.type === 'text') inp = el('input', {type:'text', placeholder:f.ph || ''});
+  else if (f.type === 'number') inp = el('input', {type:'number', min:f.min, max:f.max});
   else if (f.type === 'range') inp = el('input', {type:'range', min:f.min, max:f.max, step:f.step});
   else if (f.type === 'check') inp = el('input', {type:'checkbox'});
   else if (f.type === 'select') { inp = el('select'); f.opts.forEach(([v, t]) => inp.append(el('option', {value:v}, t))); }
@@ -403,7 +465,7 @@ function syncLabels() {
   const lm = (document.querySelector('input[name=lmode]:checked') || {}).value;
   $$('[data-l]').forEach(x => x.classList.toggle('sel', x.dataset.l === lm));
   $('#splitBox').classList.toggle('hidden', lm !== 'split');
-  $('#cropRow').classList.toggle('hidden', f !== 'fill' && lm !== 'split');
+  $('#cropRow').classList.toggle('hidden', f === 'fit' && lm !== 'split');
   if (lm === 'split') { showCamFrame(); drawCam(); }
   $$('.fx').forEach(x => x.classList.toggle('on', x.querySelector('[data-s]').checked));
 }
@@ -533,11 +595,11 @@ async function openFromJson() {
 function openProject(data) {
   P = data;
   $('#hdrProject').classList.remove('hidden'); $('#hdrName').textContent = P.name;
-  $('#newBox').classList.add('hidden'); $('#resumeBox').classList.add('hidden'); $('#currentBox').classList.remove('hidden');
+  $('#newBox').classList.add('hidden'); $('#resumeBox').classList.add('hidden'); $('#folderBox').classList.add('hidden'); $('#currentBox').classList.remove('hidden');
   const s = P.source;
   $('#curName').textContent = P.name;
-  $('#curInfo').textContent = `${s.original_name || ''} - ${s.width}x${s.height}, ${mmss(s.duration)} - folder: projects/${P.id}/`;
-  $('#folderNote').textContent = `Every step is saved in projects/${P.id}/ (01_source ... 06_shorts, 07_reels). Resume any time with its project.json.`;
+  $('#curInfo').textContent = `${s.original_name || ''} - ${s.width}x${s.height}, ${mmss(s.duration)} - folder: ${P.folder || P.id}`;
+  $('#folderNote').textContent = `Every step is saved in ${P.folder || P.id} (01_source ... 06_shorts, 07_reels). Resume any time with its project.json.`;
   fillControls(); render();
   const allDone = Object.values(P.steps).every(x => x.status === 'done');
   goStep(P.running || allDone || P.shorts.length ? 5 : 2);
@@ -546,7 +608,7 @@ function openProject(data) {
 function closeProject() {
   stopPolling(); P = null;
   $('#hdrProject').classList.add('hidden');
-  $('#newBox').classList.remove('hidden'); $('#resumeBox').classList.remove('hidden'); $('#currentBox').classList.add('hidden');
+  $('#newBox').classList.remove('hidden'); $('#resumeBox').classList.remove('hidden'); $('#folderBox').classList.remove('hidden'); $('#currentBox').classList.add('hidden');
   loadList(); goStep(1);
 }
 
@@ -599,7 +661,7 @@ function render() {
   const allDone = Object.values(P.steps).every(s => s.status === 'done');
   const b = $('#btnStart');
   b.disabled = run || allDone;
-  b.textContent = run ? 'Running...' : allDone ? 'All done' : (['interrupted', 'error', 'cancelled'].includes(P.state) ? 'Resume' : 'Start processing');
+  b.textContent = run ? 'Running...' : allDone ? 'All done' : (['interrupted', 'error', 'cancelled'].includes(P.state) ? 'Resume' : P.shorts.length ? 'Render changes' : 'Start processing');
   $('#runNote').textContent = allDone ? 'Change style, effects or format in the earlier steps to re-render only what is needed.' : '';
   const box = $('#stepCards'); box.replaceChildren();
   let total = 0;
@@ -620,10 +682,11 @@ function renderShorts() {
   const box = $('#shorts'); box.replaceChildren();
   for (const s of P.shorts) {
     const n = String(s.index).padStart(2, '0'), base = `/files/${P.id}`;
-    const card = el('div', {class:'short'}, el('h4', {}, `#${s.index} ${s.title}`));
+    const card = el('div', {class:'short', 'data-i':s.index}, el('h4', {}, `#${s.index} ${s.title}`));
     const len = s.plan ? s.plan.out_dur : s.end - s.start;
     card.append(el('div', {class:'meta'}, `${mmss(s.start)} - ${mmss(s.end)} - ${Math.round(len)}s - score ${s.score}`));
     if (s.hook) card.append(el('span', {class:'chip'}, 'Hook: ' + s.hook));
+    if (s.cover && P.settings.effects.cover.enabled) card.prepend(el('a', {href:`${base}/06_shorts/${s.cover}`, download:s.cover, title:'Download cover'}, el('img', {class:'cover', alt:'Cover', src:`${base}/06_shorts/${s.cover}?v=${encodeURIComponent(s.cover_key || '')}`})));
     if (s.render === 'done') {
       card.append(el('video', {controls:'', preload:'metadata', src:`${base}/06_shorts/short_${n}.mp4?v=${encodeURIComponent(P.updated)}`}));
       const acts = el('div', {class:'acts'},
@@ -648,11 +711,92 @@ function renderShorts() {
       b.onclick = () => postDiscord(s.index, url.value.trim(), b);
       card.append(url, b);
     }
+    if (!P.running && P.steps.transcribe.status === 'done') {
+      const e = el('button', {class:'edit'}, 'Edit this short'); e.style.cssText = 'font-size:12px;padding:6px 10px;margin:8px 0;width:100%';
+      e.onclick = () => openEditor(s.index); card.append(e);
+    }
     const badges = el('div', {class:'badges'});
     for (const k of ['cut', 'subtitles', 'render']) badges.append(el('span', {class: s[k]}, `${k}: ${s[k]}`));
     card.append(badges);
     box.append(card);
   }
+  renderSpares();
+}
+function renderSpares() {
+  $('#moreBox').classList.toggle('hidden', !P.shorts.length);
+  $('#btnMore').disabled = !!P.running;
+  const box = $('#spares'), list = P.spares || []; box.replaceChildren();
+  if (list.length) box.append(el('div', {class:'note', style:'margin-bottom:8px'}, 'Spare moments Gemini also liked. Add one as a new short, or swap it with a weak one:'));
+  list.forEach((s, i) => {
+    const add = el('button', {}, 'Add'), sel = el('select', {'aria-label':'Swap with'}, el('option', {value:''}, 'Swap with...'));
+    P.shorts.forEach(x => sel.append(el('option', {value:x.index}, `#${x.index} ${x.title}`)));
+    add.disabled = sel.disabled = !!P.running;
+    add.onclick = () => useSpare(i); sel.onchange = () => sel.value && useSpare(i, +sel.value);
+    box.append(el('div', {class:'spare'}, el('div', {}, el('b', {}, s.title), el('div', {class:'meta', style:'margin:0'}, `${mmss(s.start)} - ${mmss(s.end)} - score ${s.score} - ${s.reason || ''}`)), add, sel));
+  });
+}
+async function useSpare(spare, index) {
+  try { const r = await jpost(`/api/projects/${P.id}/spares`, index ? {spare, index} : {spare}); P = {...P, ...r.project}; render(); toast(`Short #${r.index} is ready to render: press "Render changes"`); }
+  catch (e) { toast(e.message, true); }
+}
+async function findMore() {
+  const key = $('#apiKey').value.trim();
+  if (!P.settings.gemini_model) { goStep(2); return toast('Load and select a Gemini model', true); }
+  try { await jpost(`/api/projects/${P.id}/more`, {count: +$('#moreCount').value, api_key: key}); P.running = true; render(); startPolling(); }
+  catch (e) { toast(e.message, true); }
+}
+
+/* ---------- short editor ---------- */
+let ed = null;
+async function openEditor(index) {
+  let d; try { d = await api(`/api/projects/${P.id}/shorts/${index}`); } catch (e) { return toast(e.message, true); }
+  const s = d.short, v = $('#edVideo');
+  ed = {index, captions: d.captions, cover: s.cover_t ?? null, stop: null};
+  $('#edTitle').textContent = `Edit short #${index}`;
+  $('#edStart').value = s.start; $('#edEnd').value = s.end;
+  $('#edHook').value = s.hook || ''; $('#edName').value = s.title; $('#edCaps').value = d.captions;
+  $('#edDesc').value = s.description || ''; $('#edQuestion').value = s.question || '';
+  const opts = [{title:s.title, hook:s.hook}, ...(s.options || [])]; $('#edOpts').replaceChildren();
+  $('#edOptBox').classList.toggle('hidden', opts.length < 2);
+  opts.forEach(o => { const b = el('button', {}, el('b', {}, o.hook || ''), ` ${o.title}`); b.onclick = () => { $('#edHook').value = o.hook || ''; $('#edName').value = o.title; }; $('#edOpts').append(b); });
+  $('#edNoVideo').textContent = '';
+  v.src = `/api/projects/${P.id}/source`; v.onloadedmetadata = () => { v.currentTime = s.start; };
+  v.onerror = () => { if (ed) $('#edNoVideo').textContent = 'Your browser cannot play this video format. You can still type the times.'; };
+  v.ontimeupdate = () => { if (ed && ed.stop !== null && v.currentTime >= ed.stop) { v.pause(); ed.stop = null; } };
+  edSync(); $('#editor').showModal();
+}
+function edSync() {
+  $('#edLen').textContent = `${(+$('#edEnd').value - +$('#edStart').value).toFixed(1)} s`;
+  $('#edCover').textContent = ed.cover === null ? 'Best frame, picked automatically' : `Frame at ${ed.cover.toFixed(1)} s`;
+}
+function closeEditor() { const v = $('#edVideo'); ed = null; v.pause(); v.removeAttribute('src'); v.load(); $('#editor').close(); }
+async function saveEditor(run) {
+  const body = {start:+$('#edStart').value, end:+$('#edEnd').value, hook:$('#edHook').value, title:$('#edName').value, description:$('#edDesc').value, question:$('#edQuestion').value, cover_t:ed.cover};
+  if ($('#edCaps').value.trim() !== ed.captions.trim()) body.captions = $('#edCaps').value;
+  try {
+    const r = await jpost(`/api/projects/${P.id}/shorts/${ed.index}`, body, 'PATCH');
+    P = {...P, ...r.project}; closeEditor(); render();
+    if (!r.redo) toast('Saved'); else if (run) start(); else toast('Saved: press "Render changes" when you are done editing');
+  } catch (e) { toast(e.message, true); }
+}
+function initEditor() {
+  const v = $('#edVideo'), r1 = x => Math.round(x * 10) / 10;
+  $$('[data-nudge]').forEach(b => b.onclick = () => { const [id, d] = b.dataset.nudge.split(':'), i = $('#' + id); i.value = Math.max(0, r1(+i.value + +d)); edSync(); });
+  $$('[data-here]').forEach(b => b.onclick = () => { $('#' + b.dataset.here).value = r1(v.currentTime); edSync(); });
+  $('#edStart').oninput = $('#edEnd').oninput = edSync;
+  $('#edPlay').onclick = () => { v.currentTime = +$('#edStart').value; ed.stop = +$('#edEnd').value; v.play(); };
+  $('#edCoverHere').onclick = () => { ed.cover = v.currentTime; edSync(); };
+  $('#edCoverAuto').onclick = () => { ed.cover = null; edSync(); };
+  $('#edCancel').onclick = closeEditor; $('#edSave').onclick = () => saveEditor(false); $('#edSaveRun').onclick = () => saveEditor(true);
+  $('#editor').addEventListener('cancel', e => { e.preventDefault(); closeEditor(); });
+}
+async function continueNumbers() {
+  const name = $('[data-s="series.name"]').value.trim();
+  if (!name) return toast('Enter the series name first', true);
+  try {
+    const r = await api(`/api/next_number?name=${encodeURIComponent(name)}&exclude=${P.id}`), i = $('[data-s="series.start"]');
+    i.value = r.next; i.dispatchEvent(new Event('input', {bubbles:true})); toast(`This project starts at #${r.next}`);
+  } catch (e) { toast(e.message, true); }
 }
 
 async function postDiscord(index, url, btn) {
@@ -678,7 +822,19 @@ async function init() {
   $('#btnStart').onclick = start;
   $('#btnCancel').onclick = cancel;
   $('#apiKey').addEventListener('change', e => { if (e.target.value.trim()) saveKey(e.target.value.trim()); });
-  try { const pr = await api('/api/prefs'); $('#apiKey').value = pr.api_key || ''; $('#discordHook').value = pr.discord_webhook || ''; } catch (e) {}
+  const setPref = (body, msg) => jpost('/api/prefs', body).then(() => toast(msg)).catch(er => toast(er.message, true));
+  try {
+    const pr = await api('/api/prefs'); $('#apiKey').value = pr.api_key || ''; $('#discordHook').value = pr.discord_webhook || '';
+    $('#discordMode').value = pr.discord_mode; $('#projDir').value = pr.projects_dir; $('#useGpu').checked = pr.encoder !== 'cpu';
+  } catch (e) {}
+  $('#discordMode').onchange = e => setPref({discord_mode:e.target.value}, 'Saved');
+  $('#useGpu').onchange = e => setPref({encoder:e.target.checked ? 'auto' : 'cpu'}, 'Saved');
+  $('#btnProjDir').onclick = () => setPref({projects_dir:$('#projDir').value.trim()}, 'Projects folder saved').then(loadList);
+  api('/api/gpu').then(g => { if (!g.available) { $('#useGpu').disabled = true; $('#useGpu').checked = false; $('#gpuNote').textContent = 'No NVIDIA graphics card found for encoding: using the processor'; } }).catch(() => {});
+  $('#showSafe').onchange = e => $('#safe').classList.toggle('hidden', !e.target.checked);
+  $('#btnMore').onclick = findMore; initEditor();
+  const cont = el('button', {type:'button'}, 'Continue from my last project'); cont.style.cssText = 'font-size:12px;padding:6px 10px'; cont.onclick = continueNumbers;
+  $('[data-s="series.start"]').closest('.sub').append(cont);
   $('#discordHook').addEventListener('change', e => jpost('/api/prefs', {discord_webhook: e.target.value.trim()}).then(() => toast(e.target.value.trim() ? 'Discord webhook saved' : 'Discord webhook removed')).catch(er => toast(er.message, true)));
   await loadList();
   goStep(1);
